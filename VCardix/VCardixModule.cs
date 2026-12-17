@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
@@ -8,7 +8,6 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 // TS Modules
@@ -30,6 +29,12 @@ namespace VCardix{
         public class PrefixModule{
             // UID
             public Guid Id { get; set; } = Guid.NewGuid();
+            // Preserve imported properties independently of the editable fields and internal identifier.
+            public string VCardUid { get; set; }
+            public string VCardSourceVersion { get; set; }
+            public List<string> VCardProperties { get; set; }
+            public Dictionary<string, int> VCardPrimaryFields { get; set; }
+            public string[] VCardOriginalValues { get; set; }
             // NAME
             public string FirstName { get; set; }
             public string MiddleName { get; set; }
@@ -59,33 +64,17 @@ namespace VCardix{
             public void ClearPhoto(){ PhotoBase64 = null; }
             public string CurrentDisplayMember { get; set; } = "FullName";
 
-            // DUPLICATE CHECK: Compares by normalized name + phone fields to determine if two contacts match
             public bool IsDuplicateWith(PrefixModule other)
             {
                 if (other == null) return false;
-
-                // Normalize strings for comparison
-                string Normalize(string s) => string.IsNullOrWhiteSpace(s) ? "" : s.Trim().ToLowerInvariant();
-                string thisName = Normalize(FullName);
-                string otherName = Normalize(other.FullName);
-                // If both have a name, compare it
-                bool nameMatches = !string.IsNullOrEmpty(thisName) && !string.IsNullOrEmpty(otherName) && thisName == otherName;
-                // If names don't match, not a duplicate
-                if (!string.IsNullOrEmpty(thisName) && !string.IsNullOrEmpty(otherName) && !nameMatches)
-                    return false;
-                // If one has no name but the other does, rely on phone comparison
-                bool hasName = !string.IsNullOrEmpty(thisName) || !string.IsNullOrEmpty(otherName);
-                // Collect all phone numbers for comparison
-                var thisPhones = new[] { Normalize(PhoneMobile), Normalize(PhoneHome), Normalize(PhoneWork) }.Where(p => !string.IsNullOrEmpty(p)).ToHashSet();
-                var otherPhones = new[] { Normalize(other.PhoneMobile), Normalize(other.PhoneHome), Normalize(other.PhoneWork) }.Where(p => !string.IsNullOrEmpty(p)).ToHashSet();
-                bool phoneOverlap = thisPhones.Count > 0 && otherPhones.Count > 0 && thisPhones.Overlaps(otherPhones);
-                // If names match OR phones overlap, it's a duplicate
-                if (nameMatches || phoneOverlap)
-                    return true;
-                // If both have no name and no phone, not a duplicate (can't determine)
-                if (!hasName && thisPhones.Count == 0 && otherPhones.Count == 0)
-                    return false;
-                return false;
+                bool thisUid = !string.IsNullOrWhiteSpace(VCardUid);
+                bool otherUid = !string.IsNullOrWhiteSpace(other.VCardUid);
+                if (thisUid && otherUid && !string.Equals(VCardUid, other.VCardUid, StringComparison.Ordinal)) return false;
+                bool stableIdentity = (thisUid && otherUid) || (Id != Guid.Empty && Id == other.Id);
+                bool hasContactRoute = new[] { PhoneMobile, PhoneHome, PhoneWork, Email1, Email2, Email3 }.Any(x => !string.IsNullOrWhiteSpace(x));
+                if (!stableIdentity && !hasContactRoute) return false;
+                if (!CardSlots(this).Select(x => x ?? "").SequenceEqual(CardSlots(other).Select(x => x ?? ""), StringComparer.Ordinal)) return false;
+                return (VCardProperties ?? Enumerable.Empty<string>()).SequenceEqual(other.VCardProperties ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
             }
             public override string ToString()
             {
@@ -258,51 +247,29 @@ namespace VCardix{
         // ======================================================================================================
         private static string FoldVcfLine(string line, int maxBytes = 75)
         {
-            if (string.IsNullOrEmpty(line)) return line;
-            // Pre-calculate byte count for the entire remaining string
-            int totalBytes = Encoding.UTF8.GetByteCount(line);
-            if (totalBytes <= maxBytes)
+            if (string.IsNullOrEmpty(line) || Encoding.UTF8.GetByteCount(line) <= maxBytes)
                 return line;
-            // For very long strings, pre-calculate byte offsets for each character index
-            // This avoids calling GetByteCount repeatedly in the inner loop
-            var byteOffsets = new int[line.Length + 1];
-            int runningTotal = 0;
-            for (int i = 0; i < line.Length; i++)
+            if (maxBytes < 5)
+                throw new ArgumentOutOfRangeException(nameof(maxBytes));
+
+            var folded = new StringBuilder(line.Length);
+            int segmentStart = 0;
+            int segmentBytes = 0;
+            for (int i = 0; i < line.Length;)
             {
-                byteOffsets[i] = runningTotal;
-                runningTotal += Encoding.UTF8.GetByteCount(line[i].ToString());
-            }
-            byteOffsets[line.Length] = runningTotal;
-            var sb = new StringBuilder();
-            int idx = 0;
-            while (idx < line.Length)
-            {
-                int remainingBytes = byteOffsets[line.Length] - byteOffsets[idx];
-                if (remainingBytes <= maxBytes)
+                int width = char.IsSurrogatePair(line, i) ? 2 : 1;
+                char ch = line[i];
+                int bytes = width == 2 ? 4 : ch <= 0x7F ? 1 : ch <= 0x7FF ? 2 : 3;
+                if (segmentBytes + bytes > maxBytes)
                 {
-                    if (sb.Length > 0)
-                        sb.Append("\r\n ");
-                    sb.Append(line.Substring(idx));
-                    break;
+                    folded.Append(line, segmentStart, i - segmentStart).Append("\r\n ");
+                    segmentStart = i;
+                    segmentBytes = 1; // Continuation whitespace counts toward the limit.
                 }
-                else
-                {
-                    // Find split point using pre-calculated byte offsets
-                    int splitIdx = idx + 1;
-                    while (splitIdx <= line.Length && (byteOffsets[splitIdx] - byteOffsets[idx]) <= maxBytes)
-                    {
-                        splitIdx++;
-                    }
-                    // splitIdx is first index that exceeds maxBytes, so go back one
-                    splitIdx--;
-                    string segment = line.Substring(idx, splitIdx - idx);
-                    if (sb.Length > 0)
-                        sb.Append("\r\n ");
-                    sb.Append(segment);
-                    idx = splitIdx;
-                }
+                segmentBytes += bytes;
+                i += width;
             }
-            return sb.ToString();
+            return folded.Append(line, segmentStart, line.Length - segmentStart).ToString();
         }
         // VCARD HELPER: Unescape vCard text values per RFC 6350  3.4 /  3.3
         // ======================================================================================================
@@ -439,671 +406,772 @@ namespace VCardix{
             return string.Join(";", comps);
         }
         // ======================================================================================================
-        private static HashSet<string> GetPropertyTypes(string header, out string groupPrefix)
+        // VCF parsing is shared by replacement imports and merges. Commit only complete, parsed cards.
+        private static readonly UTF8Encoding StrictVCardUtf8 = new UTF8Encoding(false, true);
+        private static readonly Encoding BytePreservingEncoding = Encoding.GetEncoding(28591);
+
+        private sealed class CardLine
         {
-            groupPrefix = null;
-            var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var parts = header.Split(';');
-            var propNamePart = parts[0];
-            int dotIdx = propNamePart.IndexOf('.');
-            if (dotIdx >= 0)
-                groupPrefix = propNamePart.Substring(0, dotIdx);
-            for (int p = 1; p < parts.Length; p++)
-            {
-                var param = parts[p];
-                // TYPE=PREF,WORK or TYPE=WORK (RFC 6350 style)
-                if (param.StartsWith("TYPE=", StringComparison.OrdinalIgnoreCase))
-                {
-                    var valueStr = param.Substring(5);
-                    foreach (var val in valueStr.Split(','))
-                    {
-                        var trimmed = val.Trim().ToUpperInvariant();
-                        if (!string.IsNullOrEmpty(trimmed))
-                            types.Add(trimmed);
-                    }
-                }
-                // Also handle standalone type keywords (v2.1/v3.0 style): TEL;CELL;VOICE
-                else if (!param.Contains("=") && !string.IsNullOrEmpty(param))
-                {
-                    types.Add(param.Trim().ToUpperInvariant());
-                }
-            }
-            return types;
+            public string Name;
+            public string Header;
+            public string Value;
+            public string Group;
+            public readonly Dictionary<string, string> Parameters = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            public readonly HashSet<string> Types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            public string Param(string name) => Parameters.TryGetValue(name, out string value) ? value : null;
+            public bool QuotedPrintable => string.Equals(Param("ENCODING"), "QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase);
+            public bool Base64 => Name == "PHOTO" && (string.Equals(Param("ENCODING"), "B", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(Param("ENCODING"), "BASE64", StringComparison.OrdinalIgnoreCase) || Value.StartsWith("data:", StringComparison.OrdinalIgnoreCase));
         }
-        // VCARD LOAD/SAVE
-        // ======================================================================================================
-        public void LoadVcf(string filePath){
-            // Read raw content and unfold lines per RFC 6350  3.2
-            var raw = File.ReadAllText(filePath, Encoding.UTF8);
-            raw = UnfoldVcfLines(raw);
-            // Split into lines after unfolding
-            var allLines = raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            var vcardBlocks = new List<List<string>>();
-            List<string> currentBlock = null;
-            foreach (var line in allLines){
-                if (line.StartsWith("BEGIN:VCARD", StringComparison.OrdinalIgnoreCase)){
-                    currentBlock = new List<string>();
-                    vcardBlocks.Add(currentBlock);
-                }
-                currentBlock?.Add(line);
-                if (line.StartsWith("END:VCARD", StringComparison.OrdinalIgnoreCase)){
-                    currentBlock = null;
+
+        private static List<string> SplitCardHeader(string text, char separator)
+        {
+            var parts = new List<string>();
+            bool quoted = false;
+            int start = 0;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] == '"') quoted = !quoted;
+                else if (!quoted && text[i] == separator)
+                {
+                    parts.Add(text.Substring(start, i - start));
+                    start = i + 1;
                 }
             }
-            var parsedContacts = new List<PrefixModule>();
-            foreach (var block in vcardBlocks){
-                var current = new PrefixModule();
-                string blockVersion = null;
-                for (int i = 0; i < block.Count; i++){
-                    string line = block[i];
-                    if (line.StartsWith("VERSION:", StringComparison.OrdinalIgnoreCase)){
-                        blockVersion = line.Substring(8).Trim();
-                    }
-                    else if (line.StartsWith("UID:", StringComparison.OrdinalIgnoreCase)){
-                        var uidText = line.Substring(4).Trim();
-                        current.Id = Guid.TryParse(uidText, out var guid) ? guid : Guid.NewGuid();
-                    }
-                    else if (line.StartsWith("N:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("N;", StringComparison.OrdinalIgnoreCase)){
-                        string content = line.Substring(line.IndexOf(':') + 1);
-                        bool isQp = line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0;
-                        // For QP-encoded N, the structural ";" separators are literal while an encoded ";"
-                        // is "=3B", so split on the encoded text FIRST, then decode each field.
-                        var parts = SplitVCardSemicolon(content);
-                        if (isQp){
-                            for (int k = 0; k < parts.Length; k++)
-                                parts[k] = DecodeQuotedPrintable(parts[k]);
-                        }
-                        current.LastName = parts.Length > 0 ? UnescapeVCardValue(parts[0]) : "";
-                        current.FirstName = parts.Length > 1 ? UnescapeVCardValue(parts[1]) : "";
-                        current.MiddleName = parts.Length > 2 ? UnescapeVCardValue(parts[2]) : "";
-                    }
-                    else if (line.StartsWith("FN:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("FN;", StringComparison.OrdinalIgnoreCase)){
-                        string fnContent = line.Substring(line.IndexOf(':') + 1);
-                        if (line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0)
-                            fnContent = DecodeQuotedPrintable(fnContent);
-                        fnContent = UnescapeVCardValue(fnContent);
-                        // Only use FN to fill names if N was not provided
-                        if (string.IsNullOrEmpty(current.LastName) && string.IsNullOrEmpty(current.FirstName))
-                        {
-                            var parts = fnContent.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                            if (parts.Length > 0) current.FirstName = parts[0];
-                            if (parts.Length > 2){
-                                current.MiddleName = string.Join(" ", parts, 1, parts.Length - 2);
-                                current.LastName = parts[parts.Length - 1];
-                            }else if (parts.Length == 2){
-                                current.LastName = parts[1];
-                            }
-                        }
-                    }
-                    else if (line.StartsWith("BDAY:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("BDAY;", StringComparison.OrdinalIgnoreCase)){
-                        int bdayColonIdx = line.IndexOf(':');
-                        var bdayValue = (bdayColonIdx >= 0 ? line.Substring(bdayColonIdx + 1) : line.Substring(5)).Trim();
-                        // RFC 6350  6.2.5: BDAY can be DATE (yyyy-MM-dd), DATE-TIME (yyyy-MM-ddTHH:mm:ss), or TEXT
-                        if (DateTime.TryParseExact(bdayValue, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime dt))
-                            current.Birthday = dt;
-                        else if (DateTime.TryParseExact(bdayValue, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
-                            current.Birthday = dt;
-                        else if (DateTime.TryParse(bdayValue, CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
-                            current.Birthday = dt;
-                    }
-                    if (line.StartsWith("TEL", StringComparison.OrdinalIgnoreCase))
-                    {
-                        int idx = line.IndexOf(':');
-                        string header = (idx > 0 ? line.Substring(0, idx) : line);
-                        string value = (idx > 0 ? line.Substring(idx + 1).Trim() : "");
-                        value = UnescapeVCardValue(value);
-                        // Strip tel: URI prefix for v4.0
-                        if (value.StartsWith("tel:", StringComparison.OrdinalIgnoreCase))
-                            value = value.Substring(4).Trim();
-                        var types = GetPropertyTypes(header, out _);
-                        if (types.Contains("CELL") || types.Contains("MOBILE"))
-                            current.PhoneMobile = value;
-                        else if (types.Contains("HOME"))
-                            current.PhoneHome = value;
-                        else if (types.Contains("WORK"))
-                            current.PhoneWork = value;
-                        else if (string.IsNullOrEmpty(current.PhoneMobile))
-                            current.PhoneMobile = value;
-                    }
-                    else if (line.StartsWith("EMAIL", StringComparison.OrdinalIgnoreCase)){
-                        var idx = line.IndexOf(':');
-                        if (idx >= 0){
-                            var email = line.Substring(idx + 1).Trim();
-                            if (line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0)
-                                email = DecodeQuotedPrintable(email);
-                            email = UnescapeVCardValue(email);
-                            // Check TYPE parameters for preferred/work/home email
-                            int colonIdx = line.IndexOf(':');
-                            string header = colonIdx > 0 ? line.Substring(0, colonIdx) : "";
-                            var types = GetPropertyTypes(header, out _);
-                            if (types.Contains("PREF") || types.Contains("INTERNET"))
-                            {
-                                // Priority: PREF marked emails go to Email1
-                                if (string.IsNullOrEmpty(current.Email1))
-                                    current.Email1 = email;
-                                else if (string.IsNullOrEmpty(current.Email2))
-                                    current.Email2 = email;
-                                else
-                                    current.Email3 = email;
-                            }
-                            else if (types.Contains("WORK"))
-                            {
-                                // WORK emails get priority for Email2 unless already set
-                                if (string.IsNullOrEmpty(current.Email2))
-                                    current.Email2 = email;
-                                else if (string.IsNullOrEmpty(current.Email1))
-                                    current.Email1 = email;
-                                else
-                                    current.Email3 = email;
-                            }
-                            else
-                            {
-                                if (string.IsNullOrEmpty(current.Email1))
-                                    current.Email1 = email;
-                                else if (string.IsNullOrEmpty(current.Email2))
-                                    current.Email2 = email;
-                                else
-                                    current.Email3 = email;
-                            }
-                        }
-                    }
-                    else if (line.StartsWith("ADR", StringComparison.OrdinalIgnoreCase)){
-                        var idx = line.IndexOf(':');
-                        if (idx >= 0){
-                            var adr = line.Substring(idx + 1).Trim();
-                            if (line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0)
-                                adr = DecodeQuotedPrintable(adr);
-                            var parts = SplitVCardSemicolon(adr);
-                            // RFC 6350  6.3.1: ADR components: PO Box, Extended, Street, Locality, Region, Postal Code, Country
-                            // Store as RFC 6350 format: PO Box;Extended;Street;City;Region;Postal;Country (semicolon-separated)
-                            string poBox = parts.Length > 0 ? UnescapeVCardValue(parts[0]) : "";
-                            string extended = parts.Length > 1 ? UnescapeVCardValue(parts[1]) : "";
-                            string street = parts.Length > 2 ? UnescapeVCardValue(parts[2]) : "";
-                            string city = parts.Length > 3 ? UnescapeVCardValue(parts[3]) : "";
-                            string region = parts.Length > 4 ? UnescapeVCardValue(parts[4]) : "";
-                            string postal = parts.Length > 5 ? UnescapeVCardValue(parts[5]) : "";
-                            string country = parts.Length > 6 ? UnescapeVCardValue(parts[6]) : "";
-                            // Stored escaped (RFC 6350): components escaped, joined by unescaped ";"
-                            current.Address = JoinStoredAddress(new[] { poBox, extended, street, city, region, postal, country });
-                        }
-                    }
-                    else if (line.StartsWith("ORG:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("ORG;", StringComparison.OrdinalIgnoreCase)){
-                        var idx = line.IndexOf(':');
-                        if (idx >= 0){
-                            var org = line.Substring(idx + 1).Trim();
-                            if (line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0)
-                                org = DecodeQuotedPrintable(org);
-                            // RFC 6350  6.6.4: ORG uses semicolons for hierarchy (e.g., "Company;Department")
-                            var orgParts = SplitVCardSemicolon(org);
-                            current.Organization = UnescapeVCardValue(orgParts[0].Trim());
-                        }
-                    }
-                    else if (line.StartsWith("URL:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("URL;", StringComparison.OrdinalIgnoreCase)){
-                        var idx = line.IndexOf(':');
-                        if (idx >= 0){
-                            var url = line.Substring(idx + 1).Trim();
-                            if (line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0)
-                                url = DecodeQuotedPrintable(url);
-                            current.Website = UnescapeVCardValue(url);
-                        }
-                    }
-                    else if (line.StartsWith("NOTE:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("NOTE;", StringComparison.OrdinalIgnoreCase)){
-                        var idx = line.IndexOf(':');
-                        if (idx >= 0){
-                            var note = line.Substring(idx + 1).Trim();
-                            if (line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0)
-                                note = DecodeQuotedPrintable(note);
-                            current.Note = UnescapeVCardValue(note);
-                        }
-                    }
-                    else if (line.StartsWith("PHOTO", StringComparison.OrdinalIgnoreCase))
-                        current.PhotoBase64 = TSImageHelper.ExtractPhotoBase64(string.Join("\r\n", block));
+            if (quoted) throw new FormatException("Unterminated quoted vCard parameter.");
+            parts.Add(text.Substring(start));
+            return parts;
+        }
+
+        private static CardLine ReadCardLine(string line)
+        {
+            if (line.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0) throw new FormatException("Invalid character in vCard property.");
+            bool quoted = false;
+            int colon = -1;
+            for (int i = 0; i < line.Length; i++)
+            {
+                if (line[i] == '"') quoted = !quoted;
+                else if (!quoted && line[i] == ':') { colon = i; break; }
+            }
+            if (colon <= 0) throw new FormatException("Invalid vCard property: expected a header and a value.");
+            var parts = SplitCardHeader(line.Substring(0, colon), ';');
+            int dot = parts[0].IndexOf('.');
+            string name = dot < 0 ? parts[0] : parts[0].Substring(dot + 1);
+            if (!Regex.IsMatch(name, @"^[A-Za-z0-9-]+$") || (dot >= 0 && !Regex.IsMatch(parts[0].Substring(0, dot), @"^[A-Za-z0-9-]+$")))
+                throw new FormatException("Invalid vCard property name.");
+            var property = new CardLine { Header = line.Substring(0, colon), Name = name.ToUpperInvariant(), Value = line.Substring(colon + 1), Group = dot < 0 ? null : parts[0].Substring(0, dot) };
+            foreach (string part in parts.Skip(1))
+            {
+                int eq = part.IndexOf('=');
+                if (eq < 0) { if (part.Length > 0) property.Types.Add(part.Trim()); continue; }
+                string key = part.Substring(0, eq).Trim();
+                string raw = part.Substring(eq + 1).Trim();
+                if (key.Equals("TYPE", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (string val in raw.Split(','))
+                        if (val.Trim().Trim('"').Length > 0) property.Types.Add(val.Trim().Trim('"'));
                 }
-                // Track version per block but don't change global CurrentVersion (use last block's version)
-                // The global CurrentVersion is only set by user via UI
-                parsedContacts.Add(current);
+                property.Parameters[key] = raw.Trim('"');
+            }
+            return property;
+        }
+
+        private static IEnumerable<string> ReadCardLogicalLines(string text)
+        {
+            var line = new StringBuilder();
+            bool qp = false, binary = false;
+            using (var reader = new StringReader(text))
+            {
+                for (string physical = reader.ReadLine(); physical != null; physical = reader.ReadLine())
+                {
+                    if (line.Length > 0 && physical.Length > 0 && (physical[0] == ' ' || physical[0] == '\t'))
+                    {
+                        line.Append(physical, 1, physical.Length - 1);
+                        continue;
+                    }
+                    if (line.Length > 0 && qp && line[line.Length - 1] == '=' &&
+                        !physical.StartsWith("END:", StringComparison.OrdinalIgnoreCase) && !physical.StartsWith("BEGIN:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        line.Length--;
+                        line.Append(physical.Length > 0 && (physical[0] == ' ' || physical[0] == '\t') ? physical.Substring(1) : physical);
+                        continue;
+                    }
+                    // Legacy writers (including previous VCardix builds) put the first photo chunk on a bare new line.
+                    if (line.Length > 0 && binary && physical.Length > 0 && Regex.IsMatch(physical, @"^[A-Za-z0-9+/=]+$"))
+                    {
+                        line.Append(physical);
+                        continue;
+                    }
+                    if (line.Length > 0) yield return line.ToString();
+                    line.Clear();
+                    qp = binary = false;
+                    if (physical.Length == 0) continue;
+                    line.Append(physical);
+                    // Parse the complete logical header after unfolding; this probe recognizes common legacy encodings.
+                    int colon = physical.IndexOf(':');
+                    if (colon > 0)
+                    {
+                        string hdr = physical.Substring(0, colon);
+                        qp = hdr.IndexOf("QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0;
+                        string prop = hdr.Split(';')[0];
+                        binary = (prop.Equals("PHOTO", StringComparison.OrdinalIgnoreCase) || prop.EndsWith(".PHOTO", StringComparison.OrdinalIgnoreCase))
+                            && (hdr.IndexOf("ENCODING=", StringComparison.OrdinalIgnoreCase) >= 0 || physical.Substring(colon + 1).StartsWith("data:", StringComparison.OrdinalIgnoreCase));
+                    }
+                }
+            }
+            if (line.Length > 0) yield return line.ToString();
+        }
+
+        private static Encoding CardEncoding(CardLine line, bool legacyBytes)
+        {
+            string charset = line.Param("CHARSET");
+            if (!string.IsNullOrWhiteSpace(charset))
+            {
+                try { return Encoding.GetEncoding(charset, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback); }
+                catch (ArgumentException) { throw new FormatException("Unsupported vCard character set: " + charset); }
+            }
+            return legacyBytes ? Encoding.GetEncoding(1252) : StrictVCardUtf8;
+        }
+
+        private static string DecodeCardText(string value, CardLine line, bool legacyBytes)
+        {
+            if (line.QuotedPrintable)
+            {
+                var bytes = new List<byte>();
+                Encoding encoding = CardEncoding(line, legacyBytes);
+                for (int i = 0; i < value.Length;)
+                {
+                    if (value[i] == '=' && i + 2 < value.Length && byte.TryParse(value.Substring(i + 1, 2),
+                        NumberStyles.HexNumber, CultureInfo.InvariantCulture, out byte octet))
+                    {
+                        bytes.Add(octet);
+                        i += 3;
+                    }
+                    else
+                    {
+                        int width = char.IsSurrogatePair(value, i) ? 2 : 1;
+                        bytes.AddRange(legacyBytes ? BytePreservingEncoding.GetBytes(value.Substring(i, width)) : encoding.GetBytes(value.Substring(i, width)));
+                        i += width;
+                    }
+                }
+                value = encoding.GetString(bytes.ToArray());
+            }
+            else if (legacyBytes && value.Any(c => c > 127))
+                value = CardEncoding(line, true).GetString(BytePreservingEncoding.GetBytes(value));
+            return UnescapeVCardValue(value);
+        }
+
+        private static string[] DecodeCardParts(CardLine line, bool legacyBytes)
+        {
+            return SplitVCardSemicolon(line.Value).Select(value => DecodeCardText(value, line, legacyBytes)).ToArray();
+        }
+
+        private static VCardVersion ParseCardVersion(string text)
+        {
+            switch (text)
+            {
+                case "2.1": return VCardVersion.V21;
+                case "3.0": return VCardVersion.V30;
+                case "4.0": return VCardVersion.V40;
+                default: throw new FormatException("Unsupported or missing vCard version.");
+            }
+        }
+
+        private static int CardPreference(CardLine line)
+        {
+            if (int.TryParse(line.Param("PREF"), NumberStyles.None, CultureInfo.InvariantCulture, out int pref) && pref >= 1 && pref <= 100) return pref;
+            return line.Types.Contains("PREF") ? 1 : 101;
+        }
+
+        private static string CardTelSlot(CardLine line)
+        {
+            if (line.Types.Contains("CELL") || line.Types.Contains("MOBILE")) return "TEL0";
+            if (line.Types.Contains("HOME")) return "TEL1";
+            if (line.Types.Contains("WORK")) return "TEL2";
+            return null;
+        }
+
+        private static string ReadInlinePhoto(CardLine line)
+        {
+            string data = line.Value.Trim();
+            int comma = data.IndexOf(',');
+            if (data.StartsWith("data:", StringComparison.OrdinalIgnoreCase) && comma >= 0 &&
+                data.Substring(0, comma).EndsWith(";base64", StringComparison.OrdinalIgnoreCase))
+                data = data.Substring(comma + 1);
+            else if (!line.Base64) return null; // Preserve URI photos without fetching third-party URLs.
+            if (data.Length == 0) return null;
+            try { return Convert.ToBase64String(Convert.FromBase64String(data)); }
+            catch (FormatException) { return null; }
+        }
+
+        private static string[] CardSlots(PrefixModule c) => new[] { c.FirstName, c.MiddleName, c.LastName, c.PhoneMobile, c.PhoneHome,
+            c.PhoneWork, c.Email1, c.Email2, c.Email3, c.Address, c.Organization, c.Website, c.Note,
+            c.Birthday?.ToString("yyyyMMdd", CultureInfo.InvariantCulture), c.PhotoBase64 };
+
+        private static readonly string[] CardSlotKeys = { "N", "N", "N", "TEL0", "TEL1", "TEL2", "EMAIL0", "EMAIL1", "EMAIL2", "ADR", "ORG", "URL", "NOTE", "BDAY", "PHOTO" };
+
+        private static bool SlotUnchanged(PrefixModule c, string key)
+        {
+            if (key == "FN") key = "N";
+            if (c.VCardOriginalValues == null || c.VCardOriginalValues.Length != CardSlotKeys.Length) return false;
+            string[] now = CardSlots(c);
+            for (int i = 0; i < now.Length; i++)
+                if (CardSlotKeys[i] == key && !string.Equals(now[i] ?? "", c.VCardOriginalValues[i] ?? "", StringComparison.Ordinal)) return false;
+            return true;
+        }
+
+        private static PrefixModule ProjectCard(List<CardLine> fields, VCardVersion version, bool legacyBytes)
+        {
+            var c = new PrefixModule { VCardSourceVersion = version.ToString(), VCardProperties = new List<string>(), VCardPrimaryFields = new Dictionary<string, int>(StringComparer.Ordinal) };
+            string formattedName = null;
+            var phones = new List<int>();
+            var emails = new List<int>();
+            for (int i = 0; i < fields.Count; i++)
+            {
+                var p = fields[i];
+                string raw = p.Header + ":" + p.Value;
+                if (legacyBytes && !p.QuotedPrintable && p.Value.Any(ch => ch > 127))
+                {
+                    string converted = CardEncoding(p, true).GetString(BytePreservingEncoding.GetBytes(p.Value));
+                    var hp = SplitCardHeader(p.Header, ';').Where(s => !s.StartsWith("CHARSET=", StringComparison.OrdinalIgnoreCase));
+                    raw = string.Join(";", hp) + (version == VCardVersion.V21 ? ";CHARSET=UTF-8:" : ":") + converted;
+                }
+                c.VCardProperties.Add(raw);
+                if (p.Name == "TEL") { phones.Add(i); continue; }
+                if (p.Name == "EMAIL") { emails.Add(i); continue; }
+                if (c.VCardPrimaryFields.ContainsKey(p.Name == "X-VCARDIX-BDAY" ? "BDAY" : p.Name)) continue;
+                switch (p.Name)
+                {
+                    case "UID":
+                        c.VCardUid = DecodeCardText(p.Value, p, legacyBytes);
+                        string uid = c.VCardUid;
+                        if (uid.StartsWith("urn:uuid:", StringComparison.OrdinalIgnoreCase)) uid = uid.Substring(9);
+                        if (Guid.TryParse(uid, out Guid id) && id != Guid.Empty) c.Id = id;
+                        break;
+                    case "N":
+                        var name = DecodeCardParts(p, legacyBytes);
+                        c.LastName = name.ElementAtOrDefault(0);
+                        c.FirstName = name.ElementAtOrDefault(1);
+                        c.MiddleName = name.ElementAtOrDefault(2);
+                        break;
+                    case "FN": formattedName = DecodeCardText(p.Value, p, legacyBytes); break;
+                    case "X-VCARDIX-BDAY":
+                    case "BDAY":
+                        string date = DecodeCardText(p.Value, p, legacyBytes);
+                        if (!string.Equals(p.Param("VALUE"), "text", StringComparison.OrdinalIgnoreCase) &&
+                            DateTime.TryParseExact(date, new[] { "yyyyMMdd", "yyyy-MM-dd" }, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime birthday))
+                            c.Birthday = birthday;
+                        break;
+                    case "ADR":
+                        var parts = DecodeCardParts(p, legacyBytes);
+                        c.Address = JoinStoredAddress(Enumerable.Range(0, 7).Select(n => parts.ElementAtOrDefault(n) ?? "").ToArray());
+                        break;
+                    case "ORG": c.Organization = DecodeCardParts(p, legacyBytes).ElementAtOrDefault(0); break;
+                    case "URL": c.Website = DecodeCardText(p.Value, p, legacyBytes); break;
+                    case "NOTE": c.Note = DecodeCardText(p.Value, p, legacyBytes); break;
+                    case "PHOTO": c.PhotoBase64 = ReadInlinePhoto(p); break;
+                    default: continue;
+                }
+                c.VCardPrimaryFields[p.Name == "X-VCARDIX-BDAY" ? "BDAY" : p.Name] = i;
+            }
+            // FN need not be split into culturally ambiguous given/family parts.
+            if (string.IsNullOrWhiteSpace(c.FullName)) c.FirstName = formattedName;
+            var pendingPhones = new List<int>();
+            foreach (int i in phones.OrderBy(n => CardPreference(fields[n])))
+            {
+                string slot = CardTelSlot(fields[i]);
+                if (slot == null) { pendingPhones.Add(i); continue; }
+                if (!c.VCardPrimaryFields.ContainsKey(slot)) c.VCardPrimaryFields[slot] = i;
+            }
+            foreach (int i in pendingPhones)
+            {
+                string slot = new[] { "TEL0", "TEL1", "TEL2" }.FirstOrDefault(x => !c.VCardPrimaryFields.ContainsKey(x));
+                if (slot != null) c.VCardPrimaryFields[slot] = i;
+            }
+            string PhoneAt(string key)
+            {
+                if (!c.VCardPrimaryFields.TryGetValue(key, out int index)) return null;
+                var line = fields[index];
+                string val = DecodeCardText(line.Value, line, legacyBytes);
+                return val.StartsWith("tel:", StringComparison.OrdinalIgnoreCase) ? val.Substring(4) : val;
+            }
+            c.PhoneMobile = PhoneAt("TEL0"); c.PhoneHome = PhoneAt("TEL1"); c.PhoneWork = PhoneAt("TEL2");
+            int emailSlot = 0;
+            foreach (int i in emails.OrderBy(n => CardPreference(fields[n])).Take(3))
+            {
+                string email = DecodeCardText(fields[i].Value, fields[i], legacyBytes);
+                c.VCardPrimaryFields["EMAIL" + emailSlot] = i;
+                if (emailSlot == 0) c.Email1 = email;
+                else if (emailSlot == 1) c.Email2 = email;
+                else c.Email3 = email;
+                emailSlot++;
+            }
+            c.VCardOriginalValues = CardSlots(c);
+            return c;
+        }
+
+        private static List<PrefixModule> ReadVCardFile(string filePath)
+        {
+            string text;
+            bool legacyBytes = false;
+            byte[] bytes = File.ReadAllBytes(filePath);
+            bool utf8Bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+            int start = utf8Bom ? 3 : 0;
+            try { text = StrictVCardUtf8.GetString(bytes, start, bytes.Length - start); }
+            catch (DecoderFallbackException)
+            {
+                string wire = BytePreservingEncoding.GetString(bytes, start, bytes.Length - start);
+                // Repair a broken fold inside a UTF-8 character before falling back to legacy character sets.
+                string repaired = Regex.Replace(wire, @"(?<=[\x80-\xFF])\r?\n[ \t](?=[\x80-\xBF])", "");
+                try { text = StrictVCardUtf8.GetString(BytePreservingEncoding.GetBytes(repaired)); }
+                catch (DecoderFallbackException ex)
+                {
+                    if (utf8Bom) throw new FormatException("The vCard declares UTF-8 but contains invalid bytes.", ex);
+                    text = wire;
+                    legacyBytes = true;
+                }
+            }
+            var result = new List<PrefixModule>();
+            List<CardLine> block = null;
+            string versionText = null;
+            foreach (string line in ReadCardLogicalLines(text))
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                if (line.Equals("BEGIN:VCARD", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (block != null) throw new FormatException("Incomplete vCard before BEGIN:VCARD.");
+                    block = new List<CardLine>();
+                    versionText = null;
+                }
+                else if (line.Equals("END:VCARD", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (block == null) throw new FormatException("Unexpected END:VCARD.");
+                    var version = ParseCardVersion(versionText);
+                    if (version == VCardVersion.V40 && legacyBytes) throw new FormatException("vCard 4.0 must use UTF-8.");
+                    if (block.Count == 0) throw new FormatException("The vCard contains no contact properties.");
+                    result.Add(ProjectCard(block, version, legacyBytes));
+                    block = null;
+                }
+                else
+                {
+                    if (block == null) throw new FormatException("Expected BEGIN:VCARD.");
+                    var p = ReadCardLine(line);
+                    if (p.Name == "VERSION" && p.Group == null)
+                    {
+                        if (versionText != null) throw new FormatException("Duplicate vCard version.");
+                        versionText = p.Value.Trim();
+                    }
+                    else block.Add(p);
+                }
+            }
+            if (block != null) throw new FormatException("Missing END:VCARD.");
+            if (result.Count == 0) throw new FormatException("The file contains no vCards.");
+            return result;
+        }
+
+        private void ReplaceContacts(IEnumerable<PrefixModule> parsed)
+        {
+            var next = new Dictionary<Guid, PrefixModule>();
+            foreach (var contact in parsed)
+            {
+                if (contact.Id == Guid.Empty || next.ContainsKey(contact.Id)) contact.Id = Guid.NewGuid();
+                next.Add(contact.Id, contact);
+            }
+            contactsById.Clear();
+            foreach (var entry in next) contactsById.Add(entry.Key, entry.Value);
+        }
+
+        public void LoadVcf(string filePath)
+        {
+            var parsed = ReadVCardFile(filePath);
+            ReplaceContacts(parsed);
+            string version = parsed[0].VCardSourceVersion;
+            if (parsed.All(c => c.VCardSourceVersion == version)) CurrentVersion = (VCardVersion)Enum.Parse(typeof(VCardVersion), version);
+        }
+
+        public int MergeLoadVcf(string filePath)
+        {
+            var parsed = ReadVCardFile(filePath);
+            int skipped = 0;
+            foreach (var contact in parsed)
+            {
+                if (contactsById.Values.Any(c => c.IsDuplicateWith(contact))) { skipped++; continue; }
+                if (contact.Id == Guid.Empty || contactsById.ContainsKey(contact.Id)) contact.Id = Guid.NewGuid();
+                AddContact(contact);
+            }
+            return skipped;
+        }
+
+
+        // Preserve data the fixed-size editor does not expose, and only replace the edited slot.
+        private static string ApplyStoredProperties(PrefixModule c, VCardVersion target, string body)
+        {
+            if (c.VCardProperties == null || c.VCardProperties.Count == 0 || c.VCardPrimaryFields == null ||
+                !Enum.TryParse(c.VCardSourceVersion, out VCardVersion source) || !Enum.IsDefined(typeof(VCardVersion), source)) return body;
+
+            var primary = new Dictionary<int, string>();
+            foreach (var entry in c.VCardPrimaryFields)
+                if (entry.Value >= 0 && entry.Value < c.VCardProperties.Count && !primary.ContainsKey(entry.Value))
+                    primary.Add(entry.Value, entry.Key);
+            var emitted = new HashSet<string>(StringComparer.Ordinal);
+            var output = new StringBuilder(body.Length + 128);
+            var remaining = new List<string>();
+            int emailIndex = 0;
+            var emailSlots = new[] { c.Email1, c.Email2, c.Email3 };
+            foreach (string canonical in ReadCardLogicalLines(body))
+            {
+                var p = ReadCardLine(canonical);
+                if (p.Name == "BEGIN" || p.Name == "VERSION" || p.Name == "PRODID" || p.Name == "UID")
+                {
+                    output.Append(FoldVcfLine(canonical)).Append("\r\n");
+                    continue;
+                }
+                remaining.Add(canonical);
             }
 
-            contactsById.Clear();
-            foreach (var contact in parsedContacts)
-                AddContact(contact);
-        }
-        // MERGE LOAD VCF: Adds contacts without clearing existing ones; skips duplicates based on name/phone
-        // Returns the number of skipped (duplicate) contacts
-        // ======================================================================================================
-        public int MergeLoadVcf(string filePath){
-            // Read raw content and unfold lines per RFC 6350  3.2
-            var raw = File.ReadAllText(filePath, Encoding.UTF8);
-            raw = UnfoldVcfLines(raw);
-            var allLines = raw.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            var vcardBlocks = new List<List<string>>();
-            List<string> currentBlock = null;
-            foreach (var line in allLines){
-                if (line.StartsWith("BEGIN:VCARD", StringComparison.OrdinalIgnoreCase)){
-                    currentBlock = new List<string>();
-                    vcardBlocks.Add(currentBlock);
+            for (int i = 0; i < c.VCardProperties.Count; i++)
+            {
+                if (string.IsNullOrWhiteSpace(c.VCardProperties[i])) continue;
+                var p = ReadCardLine(c.VCardProperties[i]);
+                if (p.Name == "BEGIN" || p.Name == "END" || p.Name == "VERSION" || p.Name == "PRODID" || p.Name == "UID") continue;
+                bool hasSlot = primary.TryGetValue(i, out string slot);
+                if ((hasSlot && !SlotUnchanged(c, slot)) || ((p.Name == "FN" || p.Name == "N") && !SlotUnchanged(c, "N"))) continue;
+                var line = RenderStoredProperty(p, source, target);
+                if (line == null) continue; // Use the normalized writer for values it represents more accurately.
+                output.Append(FoldVcfLine(line)).Append("\r\n");
+                if (hasSlot) emitted.Add(slot);
+            }
+
+            foreach (string canonical in remaining)
+            {
+                var p = ReadCardLine(canonical);
+                string slot = p.Name == "TEL" ? CardTelSlot(p) ?? p.Name : p.Name;
+                if (p.Name == "EMAIL")
+                {
+                    while (emailIndex < emailSlots.Length && string.IsNullOrEmpty(emailSlots[emailIndex])) emailIndex++;
+                    slot = "EMAIL" + emailIndex++;
                 }
-                currentBlock?.Add(line);
-                if (line.StartsWith("END:VCARD", StringComparison.OrdinalIgnoreCase)){
-                    currentBlock = null;
+                if (!emitted.Contains(slot)) output.Append(FoldVcfLine(canonical)).Append("\r\n");
+            }
+            return output.ToString();
+        }
+
+        private static string RenderStoredProperty(CardLine p, VCardVersion source, VCardVersion target)
+        {
+            if (p.Name == "FN" && string.IsNullOrWhiteSpace(DecodeCardText(p.Value, p, false))) return null;
+            if (p.Name == "BDAY" || p.Name == "X-VCARDIX-BDAY")
+            {
+                string birthday = DecodeCardText(p.Value, p, false);
+                if (!string.Equals(p.Param("VALUE"), "text", StringComparison.OrdinalIgnoreCase) &&
+                    DateTime.TryParseExact(birthday, new[] { "yyyyMMdd", "yyyy-MM-dd" }, CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+                    return null; // Canonical writer controls the complete date format.
+                if (target == VCardVersion.V40 && p.Name == "X-VCARDIX-BDAY")
+                    return Regex.IsMatch(birthday, @"^(?:--[0-9]{2}(?:[0-9]{2})?|---[0-9]{2}|[0-9]{4}(?:-[0-9]{2})?)$") ? "BDAY:" + birthday : "BDAY;VALUE=text:" + EscapeVCardValue(birthday);
+                if (target != VCardVersion.V40 && source == VCardVersion.V40)
+                {
+                    // Older versions cannot represent a yearless date or a textual birthday.
+                    // Keep it as an extension instead of inventing a year or discarding it.
+                    return "X-VCARDIX-BDAY:" + EscapeVCardValue(birthday);
                 }
             }
-            var lockObj = new object();
-            int skippedCount = 0;
-            foreach (var block in vcardBlocks){
-                var current = new PrefixModule();
-                string blockVersion = null;
-                for (int i = 0; i < block.Count; i++){
-                    string line = block[i];
-                    if (line.StartsWith("VERSION:", StringComparison.OrdinalIgnoreCase)){
-                        blockVersion = line.Substring(8).Trim();
-                    }
-                    else if (line.StartsWith("UID:", StringComparison.OrdinalIgnoreCase)){
-                        var uidText = line.Substring(4).Trim();
-                        current.Id = Guid.TryParse(uidText, out var guid) ? guid : Guid.NewGuid();
-                    }
-                    else if (line.StartsWith("N:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("N;", StringComparison.OrdinalIgnoreCase)){
-                        string content = line.Substring(line.IndexOf(':') + 1);
-                        bool isQp = line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0;
-                        // For QP-encoded N, the structural ";" separators are literal while an encoded ";"
-                        // is "=3B", so split on the encoded text FIRST, then decode each field.
-                        var parts = SplitVCardSemicolon(content);
-                        if (isQp){
-                            for (int k = 0; k < parts.Length; k++)
-                                parts[k] = DecodeQuotedPrintable(parts[k]);
-                        }
-                        current.LastName = parts.Length > 0 ? UnescapeVCardValue(parts[0]) : "";
-                        current.FirstName = parts.Length > 1 ? UnescapeVCardValue(parts[1]) : "";
-                        current.MiddleName = parts.Length > 2 ? UnescapeVCardValue(parts[2]) : "";
-                    }
-                    else if (line.StartsWith("FN:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("FN;", StringComparison.OrdinalIgnoreCase)){
-                        string fnContent = line.Substring(line.IndexOf(':') + 1);
-                        if (line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0)
-                            fnContent = DecodeQuotedPrintable(fnContent);
-                        fnContent = UnescapeVCardValue(fnContent);
-                        if (string.IsNullOrEmpty(current.LastName) && string.IsNullOrEmpty(current.FirstName))
-                        {
-                            var parts = fnContent.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-                            if (parts.Length > 0) current.FirstName = parts[0];
-                            if (parts.Length > 2){
-                                current.MiddleName = string.Join(" ", parts, 1, parts.Length - 2);
-                                current.LastName = parts[parts.Length - 1];
-                            }else if (parts.Length == 2){
-                                current.LastName = parts[1];
-                            }
-                        }
-                    }
-                    else if (line.StartsWith("BDAY:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("BDAY;", StringComparison.OrdinalIgnoreCase)){
-                        int bdayColonIdx = line.IndexOf(':');
-                        var bdayValue = (bdayColonIdx >= 0 ? line.Substring(bdayColonIdx + 1) : line.Substring(5)).Trim();
-                        if (DateTime.TryParseExact(bdayValue, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime dt))
-                            current.Birthday = dt;
-                        else if (DateTime.TryParseExact(bdayValue, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
-                            current.Birthday = dt;
-                        else if (DateTime.TryParse(bdayValue, CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
-                            current.Birthday = dt;
-                    }
-                    if (line.StartsWith("TEL", StringComparison.OrdinalIgnoreCase))
-                    {
-                        int idx = line.IndexOf(':');
-                        string header = (idx > 0 ? line.Substring(0, idx) : line);
-                        string value = (idx > 0 ? line.Substring(idx + 1).Trim() : "");
-                        value = UnescapeVCardValue(value);
-                        if (value.StartsWith("tel:", StringComparison.OrdinalIgnoreCase))
-                            value = value.Substring(4).Trim();
-                        var types = GetPropertyTypes(header, out _);
-                        if (types.Contains("CELL") || types.Contains("MOBILE"))
-                            current.PhoneMobile = value;
-                        else if (types.Contains("HOME"))
-                            current.PhoneHome = value;
-                        else if (types.Contains("WORK"))
-                            current.PhoneWork = value;
-                        else if (string.IsNullOrEmpty(current.PhoneMobile))
-                            current.PhoneMobile = value;
-                    }
-                    else if (line.StartsWith("EMAIL", StringComparison.OrdinalIgnoreCase)){
-                        var idx = line.IndexOf(':');
-                        if (idx >= 0){
-                            var email = line.Substring(idx + 1).Trim();
-                            if (line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0)
-                                email = DecodeQuotedPrintable(email);
-                            email = UnescapeVCardValue(email);
-                            int colonIdx = line.IndexOf(':');
-                            string header = colonIdx > 0 ? line.Substring(0, colonIdx) : "";
-                            var types = GetPropertyTypes(header, out _);
-                            if (types.Contains("PREF") || types.Contains("INTERNET"))
-                            {
-                                if (string.IsNullOrEmpty(current.Email1))
-                                    current.Email1 = email;
-                                else if (string.IsNullOrEmpty(current.Email2))
-                                    current.Email2 = email;
-                                else
-                                    current.Email3 = email;
-                            }
-                            else if (types.Contains("WORK"))
-                            {
-                                if (string.IsNullOrEmpty(current.Email2))
-                                    current.Email2 = email;
-                                else if (string.IsNullOrEmpty(current.Email1))
-                                    current.Email1 = email;
-                                else
-                                    current.Email3 = email;
-                            }
-                            else
-                            {
-                                if (string.IsNullOrEmpty(current.Email1))
-                                    current.Email1 = email;
-                                else if (string.IsNullOrEmpty(current.Email2))
-                                    current.Email2 = email;
-                                else
-                                    current.Email3 = email;
-                            }
-                        }
-                    }
-                    else if (line.StartsWith("ADR", StringComparison.OrdinalIgnoreCase)){
-                        var idx = line.IndexOf(':');
-                        if (idx >= 0){
-                            var adr = line.Substring(idx + 1).Trim();
-                            if (line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0)
-                                adr = DecodeQuotedPrintable(adr);
-                            var parts = SplitVCardSemicolon(adr);
-                            string poBox = parts.Length > 0 ? UnescapeVCardValue(parts[0]) : "";
-                            string extended = parts.Length > 1 ? UnescapeVCardValue(parts[1]) : "";
-                            string street = parts.Length > 2 ? UnescapeVCardValue(parts[2]) : "";
-                            string city = parts.Length > 3 ? UnescapeVCardValue(parts[3]) : "";
-                            string region = parts.Length > 4 ? UnescapeVCardValue(parts[4]) : "";
-                            string postal = parts.Length > 5 ? UnescapeVCardValue(parts[5]) : "";
-                            string country = parts.Length > 6 ? UnescapeVCardValue(parts[6]) : "";
-                            current.Address = JoinStoredAddress(new[] { poBox, extended, street, city, region, postal, country });
-                        }
-                    }
-                    else if (line.StartsWith("ORG:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("ORG;", StringComparison.OrdinalIgnoreCase)){
-                        var idx = line.IndexOf(':');
-                        if (idx >= 0){
-                            var org = line.Substring(idx + 1).Trim();
-                            if (line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0)
-                                org = DecodeQuotedPrintable(org);
-                            current.Organization = UnescapeVCardValue(org);
-                        }
-                    }
-                    else if (line.StartsWith("URL:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("URL;", StringComparison.OrdinalIgnoreCase)){
-                        var idx = line.IndexOf(':');
-                        if (idx >= 0){
-                            var url = line.Substring(idx + 1).Trim();
-                            if (line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0)
-                                url = DecodeQuotedPrintable(url);
-                            current.Website = UnescapeVCardValue(url);
-                        }
-                    }
-                    else if (line.StartsWith("NOTE:", StringComparison.OrdinalIgnoreCase) || line.StartsWith("NOTE;", StringComparison.OrdinalIgnoreCase)){
-                        var idx = line.IndexOf(':');
-                        if (idx >= 0){
-                            var note = line.Substring(idx + 1).Trim();
-                            if (line.IndexOf("ENCODING=QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase) >= 0)
-                                note = DecodeQuotedPrintable(note);
-                            current.Note = UnescapeVCardValue(note);
-                        }
-                    }
-                    else if (line.StartsWith("PHOTO", StringComparison.OrdinalIgnoreCase)){
-                        current.PhotoBase64 = TSImageHelper.ExtractPhotoBase64(string.Join("\r\n", block));
-                    }
+            if (p.Name == "PHOTO")
+            {
+                string data = ReadInlinePhoto(p);
+                if (!string.IsNullOrEmpty(data))
+                {
+                    string mime = TSImageHelper.DetectMimeTypeFromBase64(data);
+                    string subtype = mime.Substring(mime.IndexOf('/') + 1).ToUpperInvariant();
+                    if (target == VCardVersion.V40) return "PHOTO:data:" + mime + ";base64," + data;
+                    return "PHOTO;ENCODING=" + (target == VCardVersion.V30 ? "b" : "BASE64") + ";TYPE=" + subtype + ":" + data;
                 }
-                lock (lockObj){
-                    // Check for duplicates before adding
-                    bool isDuplicate = contactsById.Values.Any(existing => existing.IsDuplicateWith(current));
-                    if (!isDuplicate){
-                        // Preserve the UID from the file when present and unused; otherwise assign a fresh one
-                        if (current.Id == Guid.Empty || contactsById.ContainsKey(current.Id))
-                            current.Id = Guid.NewGuid();
-                        AddContact(current);
-                    }else{
-                        skippedCount++;
-                    }
-                }
+                if (Uri.TryCreate(p.Value, UriKind.Absolute, out Uri photoUri))
+                    return (target == VCardVersion.V21 ? "PHOTO;VALUE=URL:" : target == VCardVersion.V30 ? "PHOTO;VALUE=uri:" : "PHOTO:") + photoUri.OriginalString;
+                return null;
             }
-            return skippedCount;
+            if (p.Name == "TEL")
+            {
+                string phone = DecodeCardText(p.Value, p, false);
+                string group = p.Group == null ? "" : p.Group + ".";
+                var types = p.Types.Select(t => t.ToLowerInvariant()).Where(t => Regex.IsMatch(t, "^[a-z0-9-]+$")).ToList();
+                if (target == VCardVersion.V40)
+                {
+                    bool explicitUri = string.Equals(p.Param("VALUE"), "uri", StringComparison.OrdinalIgnoreCase);
+                    bool otherUri = explicitUri && Uri.TryCreate(phone, UriKind.Absolute, out _) && !phone.StartsWith("tel:", StringComparison.OrdinalIgnoreCase);
+                    string tel = phone.StartsWith("tel:", StringComparison.OrdinalIgnoreCase) ? phone.Substring(4) : phone;
+                    string uri = otherUri ? phone : NormalizePhoneNumber(tel);
+                    if (source == target && explicitUri && uri != null && uri == phone) return p.Header + ":" + p.Value;
+                    return group + "TEL" + (types.Count == 0 ? "" : ";TYPE=" + string.Join(",", types)) +
+                        (CardPreference(p) <= 100 ? ";PREF=" + CardPreference(p).ToString(CultureInfo.InvariantCulture) : "") +
+                        (string.IsNullOrEmpty(uri) ? ";VALUE=text:" + EscapeVCardValue(tel) : ";VALUE=uri:" + uri);
+                }
+                if (phone.StartsWith("tel:", StringComparison.OrdinalIgnoreCase)) phone = phone.Substring(4);
+                if (p.Types.Contains("PREF") || CardPreference(p) == 1) types.Add("pref");
+                return group + "TEL" + (types.Count == 0 ? "" : target == VCardVersion.V21 ? ";" + string.Join(";", types) : ";TYPE=" + string.Join(",", types)) + ":" + EscapeVCardValue(phone);
+            }
+
+            if (source == target) return p.Header + ":" + p.Value;
+
+            if (p.Name == "ADR" || p.Name == "N" || p.Name == "ORG")
+            {
+                // Structured values must be split before decoding legacy quoted-printable.
+                var parts = DecodeCardParts(p, false);
+                string header = p.Group == null ? p.Name : p.Group + "." + p.Name;
+                if (p.Name == "ADR" && p.Types.Count > 0)
+                {
+                    string[] types = p.Types.Where(t => Regex.IsMatch(t, "^[A-Za-z0-9-]+$")).ToArray();
+                    if (types.Length > 0) header += target == VCardVersion.V21 ? ";" + string.Join(";", types) : ";TYPE=" + string.Join(",", types);
+                }
+                if (target == VCardVersion.V21 && parts.Any(part => part.Any(ch => ch < 32 || ch > 126)))
+                    return header + ";CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:" + string.Join(";", parts.Select(part => EncodeQuotedPrintable(part, 998, true)));
+                return header + ":" + string.Join(";", parts.Select(EscapeVCardValue));
+            }
+
+            if (p.QuotedPrintable || p.Param("CHARSET") != null || p.Name == "FN" || p.Name == "NOTE" || p.Name == "EMAIL")
+            {
+                string header = (p.Group == null ? "" : p.Group + ".") + p.Name;
+                string[] types = p.Types.Where(t => Regex.IsMatch(t, "^[A-Za-z0-9-]+$")).ToArray();
+                if (p.Name == "EMAIL" && types.Length > 0)
+                    header += target == VCardVersion.V21 ? ";" + string.Join(";", types) : ";TYPE=" + string.Join(",", types);
+                if (target == VCardVersion.V40 && p.Name == "EMAIL" && CardPreference(p) <= 100)
+                    header += ";PREF=" + CardPreference(p).ToString(CultureInfo.InvariantCulture);
+                string value = DecodeCardText(p.Value, p, false);
+                if (target == VCardVersion.V21 && (p.Name == "FN" || value.Any(ch => ch < 32 || ch > 126)))
+                    return header + ";CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:" + EncodeQuotedPrintable(value, 998);
+                return header + ":" + EscapeVCardValue(value);
+            }
+
+            // Keep fields not displayed by the editor rather than dropping vendor extensions.
+            return p.Header + ":" + p.Value;
         }
-        // VCARD HELPER: Normalize phone number to E.164 format for v4.0 tel: URI
+        // VCARD HELPER: Convert explicit global numbers and context-qualified local numbers to RFC 3966 URIs.
         // ======================================================================================================
         private static string NormalizePhoneNumber(string phone)
         {
-            if (string.IsNullOrEmpty(phone)) return phone;
-            // Remove all non-digit characters except leading +
-            var digitsOnly = Regex.Replace(phone, @"[^\d\+]", "");
-            // If it already starts with +, treat as E.164
-            if (digitsOnly.StartsWith("+"))
-                return digitsOnly;
-            // If it starts with 00, convert to +
-            if (digitsOnly.StartsWith("00"))
-                return "+" + digitsOnly.Substring(2);
-            return digitsOnly;
+            if (string.IsNullOrWhiteSpace(phone))
+                return null;
+            string subscriber = phone.Trim();
+            bool hasScheme = subscriber.StartsWith("tel:", StringComparison.OrdinalIgnoreCase);
+            if (hasScheme)
+                subscriber = subscriber.Substring(4);
+
+            var parts = subscriber.Split(';');
+            // Spaces are a common display separator, but are never valid inside a tel URI.
+            string number = hasScheme ? parts[0] : parts[0].Replace(" ", "");
+            bool global = Regex.IsMatch(number, @"\A\+[0-9().-]*[0-9][0-9().-]*\z");
+            if (!global && !Regex.IsMatch(number, @"\A[0-9A-Fa-f*#().-]*[0-9A-Fa-f*#][0-9A-Fa-f*#().-]*\z"))
+                return null;
+
+            string qualifier = null;
+            string context = null;
+            var others = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 1; i < parts.Length; i++)
+            {
+                var param = Regex.Match(parts[i], @"\A([a-z0-9-]+)(?:=(.*))?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                if (!param.Success)
+                    return null;
+                string name = param.Groups[1].Value.ToLowerInvariant();
+                string value = param.Groups[2].Value;
+                switch (name)
+                {
+                    case "phone-context":
+                        const string domain = @"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)*[a-z](?:[a-z0-9-]*[a-z0-9])?\.?";
+                        if (global || context != null ||
+                            !Regex.IsMatch(value, @"\A(?:\+[0-9().-]*[0-9][0-9().-]*|" + domain + @")\z",
+                                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                            return null;
+                        context = parts[i];
+                        break;
+                    case "ext":
+                        if (qualifier != null || !Regex.IsMatch(value, @"\A[0-9().-]*[0-9][0-9().-]*\z"))
+                            return null;
+                        qualifier = parts[i];
+                        break;
+                    case "isub":
+                        if (qualifier != null || !Regex.IsMatch(value, @"\A(?:[A-Za-z0-9._~!$&'()*+,=:@/?-]|%[0-9A-Fa-f]{2})+\z"))
+                            return null;
+                        qualifier = parts[i];
+                        break;
+                    default:
+                        if (others.ContainsKey(name) || (param.Groups[2].Success &&
+                            !Regex.IsMatch(value, @"\A(?:[A-Za-z0-9._~!$&'()*+\[\]/:-]|%[0-9A-Fa-f]{2})+\z")))
+                            return null;
+                        others.Add(name, parts[i]);
+                        break;
+                }
+            }
+            if (!global && context == null)
+                return null;
+
+            var uri = new StringBuilder("tel:").Append(number);
+            if (qualifier != null) uri.Append(';').Append(qualifier);
+            if (context != null) uri.Append(';').Append(context);
+            foreach (string parameter in others.Values)
+                uri.Append(';').Append(parameter);
+            return uri.ToString();
         }
         public void SaveVcf(string filePath)
         {
-            var sb = new StringBuilder(ContactsList.Count * 512);
+            var output = new StringBuilder(ContactsList.Count * 512);
+            bool isV40 = CurrentVersion == VCardVersion.V40;
             foreach (var c in ContactsList.OrderBy(c => TSNaturalSortKey(c.FullName ?? "")))
             {
-                sb.AppendLine("BEGIN:VCARD");
-                switch (CurrentVersion)
+                var body = new StringBuilder();
+                // Accept CR-only text as well as CRLF/LF without introducing extra content lines.
+                string Text(string value) => EscapeVCardValue(value?.Replace("\r\n", "\n").Replace('\r', '\n'));
+                void AppendRaw(string line) => body.Append(line).Append("\r\n");
+                void Add(string line) => AppendRaw(FoldVcfLine(line));
+                void AddText(string property, string value)
                 {
-                    // ==============================
-                    // VCF 2.1
-                    // ==============================
-                    case VCardVersion.V21:
-                        sb.AppendLine("VERSION:2.1");
-                        sb.AppendLine($"UID:{c.Id}");
-                        string EncodeQP(string text) => EncodeQuotedPrintable(text ?? "", 998, true);
-                        if (!string.IsNullOrEmpty(c.LastName) || !string.IsNullOrEmpty(c.FirstName) || !string.IsNullOrEmpty(c.MiddleName))
-                        {
-                            sb.AppendLine("N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:" + $"{EncodeQP(c.LastName ?? "")};" + $"{EncodeQP(c.FirstName ?? "")};" + $"{EncodeQP(c.MiddleName ?? "")};;");
-                        }
-                        else
-                        {
-                            sb.AppendLine("N:;;;;");
-                        }
-                        if (!string.IsNullOrEmpty(c.FullName))
-                            sb.AppendLine("FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:" + EncodeQP(c.FullName));
-                        if (c.Birthday.HasValue)
-                            sb.AppendLine($"BDAY:{c.Birthday.Value:yyyy-MM-dd}");
-                        if (!string.IsNullOrEmpty(c.PhoneMobile))
-                            sb.AppendLine($"TEL;CELL;VOICE:{c.PhoneMobile}");
-                        if (!string.IsNullOrEmpty(c.PhoneHome))
-                            sb.AppendLine($"TEL;HOME;VOICE:{c.PhoneHome}");
-                        if (!string.IsNullOrEmpty(c.PhoneWork))
-                            sb.AppendLine($"TEL;WORK;VOICE:{c.PhoneWork}");
-                        if (!string.IsNullOrEmpty(c.Email1))
-                            sb.AppendLine($"EMAIL;INTERNET:{EscapeVCardValue(c.Email1)}");
-                        if (!string.IsNullOrEmpty(c.Email2))
-                            sb.AppendLine($"EMAIL;INTERNET:{EscapeVCardValue(c.Email2)}");
-                        if (!string.IsNullOrEmpty(c.Email3))
-                            sb.AppendLine($"EMAIL;INTERNET:{EscapeVCardValue(c.Email3)}");
-                                                {
-                            var addressComps = SplitStoredAddress(c.Address ?? "");
-                            // RFC 6350  6.3.1: ADR = PO Box;Extended;Street;Locality;Region;Postal;Country
-                            // Stored Address is already in RFC 6350 escaped form
-                            var parts = new List<string>
-                            {
-                                addressComps.Length > 0 ? addressComps[0] : "",
-                                addressComps.Length > 1 ? addressComps[1] : "",
-                                addressComps.Length > 2 ? addressComps[2] : "",
-                                addressComps.Length > 3 ? addressComps[3] : "",
-                                addressComps.Length > 4 ? addressComps[4] : "",
-                                addressComps.Length > 5 ? addressComps[5] : "",
-                                addressComps.Length > 6 ? addressComps[6] : ""
-                            };
-                            if (parts.Any(p => !string.IsNullOrEmpty(p)))
-                                sb.AppendLine($"ADR;HOME:{string.Join(";", parts)}");
-                        }
-                        if (!string.IsNullOrEmpty(c.Organization))
-                            sb.AppendLine($"ORG:{EscapeVCardValue(c.Organization)}");
-                        if (!string.IsNullOrEmpty(c.Website))
-                            sb.AppendLine($"URL:{EscapeVCardValue(c.Website)}");
-                        if (!string.IsNullOrEmpty(c.Note))
-                            sb.AppendLine($"NOTE:{EscapeVCardValue(c.Note)}");
-                        if (!string.IsNullOrEmpty(c.PhotoBase64))
-                            sb.AppendLine($"PHOTO;ENCODING=BASE64;TYPE={TSImageHelper.DetectMimeTypeFromBase64(c.PhotoBase64)}:\r\n{TSImageHelper.FoldBase64(c.PhotoBase64)}");
-                        break;
-                    // ==============================
-                    // VCF 3.0
-                    // ==============================
-                    case VCardVersion.V30:
-                        sb.AppendLine("VERSION:3.0");
-                        sb.AppendLine($"PRODID:-//{Application.ProductName}//{TS_VersionEngine.TS_SoftwareVersion(1)}//EN");
-                        sb.AppendLine($"UID:{c.Id}");
-                        if (!string.IsNullOrEmpty(c.LastName) || !string.IsNullOrEmpty(c.FirstName) || !string.IsNullOrEmpty(c.MiddleName))
-                        {
-                            sb.AppendLine(FoldVcfLine($"N:{EscapeVCardValue(c.LastName)};{EscapeVCardValue(c.FirstName)};{EscapeVCardValue(c.MiddleName)};;"));
-                        }
-                        else
-                        {
-                            sb.AppendLine("N:;;;;");
-                        }
-                        if (!string.IsNullOrEmpty(c.FullName))
-                            sb.AppendLine(FoldVcfLine($"FN:{EscapeVCardValue(c.FullName)}"));
-                        if (c.Birthday.HasValue)
-                            sb.AppendLine($"BDAY:{c.Birthday.Value:yyyy-MM-dd}");
-                                                if (!string.IsNullOrEmpty(c.PhoneMobile))
-                            sb.AppendLine(FoldVcfLine($"TEL;TYPE=CELL,VOICE:{c.PhoneMobile}"));
-                        if (!string.IsNullOrEmpty(c.PhoneHome))
-                            sb.AppendLine(FoldVcfLine($"TEL;TYPE=HOME,VOICE:{c.PhoneHome}"));
-                        if (!string.IsNullOrEmpty(c.PhoneWork))
-                            sb.AppendLine(FoldVcfLine($"TEL;TYPE=WORK,VOICE:{c.PhoneWork}"));
-                        if (!string.IsNullOrEmpty(c.Email1))
-                            sb.AppendLine(FoldVcfLine($"EMAIL;TYPE=INTERNET:{EscapeVCardValue(c.Email1)}"));
-                        if (!string.IsNullOrEmpty(c.Email2))
-                            sb.AppendLine(FoldVcfLine($"EMAIL;TYPE=INTERNET:{EscapeVCardValue(c.Email2)}"));
-                        if (!string.IsNullOrEmpty(c.Email3))
-                            sb.AppendLine(FoldVcfLine($"EMAIL;TYPE=INTERNET:{EscapeVCardValue(c.Email3)}"));
-                        {
-                            var addressComps = SplitStoredAddress(c.Address ?? "");
-                            var parts = new List<string>
-                            {
-                                addressComps.Length > 0 ? addressComps[0] : "",
-                                addressComps.Length > 1 ? addressComps[1] : "",
-                                addressComps.Length > 2 ? addressComps[2] : "",
-                                addressComps.Length > 3 ? addressComps[3] : "",
-                                addressComps.Length > 4 ? addressComps[4] : "",
-                                addressComps.Length > 5 ? addressComps[5] : "",
-                                addressComps.Length > 6 ? addressComps[6] : ""
-                            };
-                            if (parts.Any(p => !string.IsNullOrEmpty(p)))
-                                sb.AppendLine(FoldVcfLine($"ADR;TYPE=HOME:{string.Join(";", parts)}"));
-                        }
-                        if (!string.IsNullOrEmpty(c.Organization))
-                            sb.AppendLine(FoldVcfLine($"ORG:{EscapeVCardValue(c.Organization)}"));
-                        if (!string.IsNullOrEmpty(c.Website))
-                            sb.AppendLine(FoldVcfLine($"URL:{EscapeVCardValue(c.Website)}"));
-                        if (!string.IsNullOrEmpty(c.Note))
-                            sb.AppendLine(FoldVcfLine($"NOTE:{EscapeVCardValue(c.Note)}"));
-                        if (!string.IsNullOrEmpty(c.PhotoBase64))
-                            sb.AppendLine($"PHOTO;ENCODING=BASE64;TYPE={TSImageHelper.DetectMimeTypeFromBase64(c.PhotoBase64)}:\r\n{TSImageHelper.FoldBase64(c.PhotoBase64)}");
-                        break;
-                    // ==============================
-                    // VCF 4.0
-                    // ==============================
-                    default:
-                        sb.AppendLine("VERSION:4.0");
-                        sb.AppendLine($"PRODID:-//{Application.ProductName}//{TS_VersionEngine.TS_SoftwareVersion(1)}//EN");
-                        sb.AppendLine($"UID:{c.Id}");
-                        if (!string.IsNullOrEmpty(c.LastName) || !string.IsNullOrEmpty(c.FirstName) || !string.IsNullOrEmpty(c.MiddleName))
-                        {
-                            sb.AppendLine(FoldVcfLine($"N:{EscapeVCardValue(c.LastName)};{EscapeVCardValue(c.FirstName)};{EscapeVCardValue(c.MiddleName)};;"));
-                        }
-                        else
-                        {
-                            sb.AppendLine("N:;;;;");
-                        }
-                        if (!string.IsNullOrEmpty(c.FullName))
-                            sb.AppendLine(FoldVcfLine($"FN:{EscapeVCardValue(c.FullName)}"));
-                        if (c.Birthday.HasValue)
-                            sb.AppendLine($"BDAY:{c.Birthday.Value:yyyy-MM-dd}");
-                        // RFC 6350  6.4.1: TEL in v4.0 must use tel: URI format
-                        if (!string.IsNullOrEmpty(c.PhoneMobile))
-                            sb.AppendLine(FoldVcfLine($"TEL;TYPE=cell,voice:tel:{NormalizePhoneNumber(c.PhoneMobile)}"));
-                        if (!string.IsNullOrEmpty(c.PhoneHome))
-                            sb.AppendLine(FoldVcfLine($"TEL;TYPE=home,voice:tel:{NormalizePhoneNumber(c.PhoneHome)}"));
-                        if (!string.IsNullOrEmpty(c.PhoneWork))
-                            sb.AppendLine(FoldVcfLine($"TEL;TYPE=work,voice:tel:{NormalizePhoneNumber(c.PhoneWork)}"));
-                        // RFC 6350: EMAIL uses TYPE parameter
-                        if (!string.IsNullOrEmpty(c.Email1))
-                            sb.AppendLine(FoldVcfLine($"EMAIL:{EscapeVCardValue(c.Email1)}"));
-                        if (!string.IsNullOrEmpty(c.Email2))
-                            sb.AppendLine(FoldVcfLine($"EMAIL:{EscapeVCardValue(c.Email2)}"));
-                        if (!string.IsNullOrEmpty(c.Email3))
-                            sb.AppendLine(FoldVcfLine($"EMAIL:{EscapeVCardValue(c.Email3)}"));
-                        {
-                            var addressComps = SplitStoredAddress(c.Address ?? "");
-                            var parts = new List<string>
-                            {
-                                addressComps.Length > 0 ? addressComps[0] : "",
-                                addressComps.Length > 1 ? addressComps[1] : "",
-                                addressComps.Length > 2 ? addressComps[2] : "",
-                                addressComps.Length > 3 ? addressComps[3] : "",
-                                addressComps.Length > 4 ? addressComps[4] : "",
-                                addressComps.Length > 5 ? addressComps[5] : "",
-                                addressComps.Length > 6 ? addressComps[6] : ""
-                            };
-                            if (parts.Any(p => !string.IsNullOrEmpty(p)))
-                                sb.AppendLine(FoldVcfLine($"ADR;TYPE=home:{string.Join(";", parts)}"));
-                        }
-                        if (!string.IsNullOrEmpty(c.Organization))
-                            sb.AppendLine(FoldVcfLine($"ORG:{EscapeVCardValue(c.Organization)}"));
-                        if (!string.IsNullOrEmpty(c.Website))
-                            sb.AppendLine(FoldVcfLine($"URL:{EscapeVCardValue(c.Website)}"));
-                        if (!string.IsNullOrEmpty(c.Note))
-                            sb.AppendLine(FoldVcfLine($"NOTE:{EscapeVCardValue(c.Note)}"));
-                        if (!string.IsNullOrEmpty(c.PhotoBase64))
-                        {
-                            // RFC 6350  6.2.4: PHOTO uses URI format (data URI)
-                            // Use FoldBase64 for performance (same as v2.1/v3.0) instead of FoldVcfLine
-                            sb.AppendLine($"PHOTO:data:{TSImageHelper.DetectMimeTypeFromBase64(c.PhotoBase64)};base64,\r\n{TSImageHelper.FoldBase64(c.PhotoBase64)}");
-                        }
-                        break;
+                    if (!string.IsNullOrEmpty(value))
+                        Add(property + ":" + Text(value));
                 }
-                sb.AppendLine("END:VCARD");
+                void AddPhone(string type, string value)
+                {
+                    if (string.IsNullOrWhiteSpace(value))
+                        return;
+                    if (!isV40)
+                    {
+                        AddText("TEL;TYPE=" + type.ToUpperInvariant() + ",VOICE", value);
+                        return;
+                    }
+                    string uri = NormalizePhoneNumber(value);
+                    Add(uri == null
+                        ? $"TEL;TYPE={type},voice;VALUE=text:{Text(value)}"
+                        : $"TEL;TYPE={type},voice;VALUE=uri:{uri}");
+                }
+
+                string displayName = new[] { c.FullName, c.Organization, c.Email1, c.Email2, c.Email3,
+                    c.PhoneMobile, c.PhoneHome, c.PhoneWork, c.Website }.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s))
+                    ?? "Unnamed contact";
+
+                AppendRaw("BEGIN:VCARD");
+                if (CurrentVersion == VCardVersion.V21)
+                {
+                    AppendRaw("VERSION:2.1");
+                    AddText("UID", string.IsNullOrWhiteSpace(c.VCardUid) ? c.Id.ToString("D") : c.VCardUid);
+                    string EncodeQP(string text) => EncodeQuotedPrintable(Text(text), 998, true);
+                    if (!string.IsNullOrEmpty(c.LastName) || !string.IsNullOrEmpty(c.FirstName) || !string.IsNullOrEmpty(c.MiddleName))
+                    {
+                        AppendRaw("N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:" + $"{EncodeQP(c.LastName ?? "")};" + $"{EncodeQP(c.FirstName ?? "")};" + $"{EncodeQP(c.MiddleName ?? "")};;");
+                    }
+                    else
+                    {
+                        AppendRaw("N:;;;;");
+                    }
+                    // FN also identifies contacts without a structured name.
+                    AppendRaw("FN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:" + EncodeQP(displayName));
+                    if (c.Birthday.HasValue)
+                        AppendRaw("BDAY:" + c.Birthday.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+                    if (!string.IsNullOrEmpty(c.PhoneMobile))
+                        AppendRaw($"TEL;CELL;VOICE:{Text(c.PhoneMobile)}");
+                    if (!string.IsNullOrEmpty(c.PhoneHome))
+                        AppendRaw($"TEL;HOME;VOICE:{Text(c.PhoneHome)}");
+                    if (!string.IsNullOrEmpty(c.PhoneWork))
+                        AppendRaw($"TEL;WORK;VOICE:{Text(c.PhoneWork)}");
+                    if (!string.IsNullOrEmpty(c.Email1))
+                        AppendRaw($"EMAIL;INTERNET:{Text(c.Email1)}");
+                    if (!string.IsNullOrEmpty(c.Email2))
+                        AppendRaw($"EMAIL;INTERNET:{Text(c.Email2)}");
+                    if (!string.IsNullOrEmpty(c.Email3))
+                        AppendRaw($"EMAIL;INTERNET:{Text(c.Email3)}");
+                    {
+                        var addressComps = SplitStoredAddress(c.Address ?? "");
+                        // RFC 6350  6.3.1: ADR = PO Box;Extended;Street;Locality;Region;Postal;Country
+                        // Stored Address is already in RFC 6350 escaped form
+                        var parts = new List<string>
+                        {
+                            addressComps.Length > 0 ? addressComps[0] : "",
+                            addressComps.Length > 1 ? addressComps[1] : "",
+                            addressComps.Length > 2 ? addressComps[2] : "",
+                            addressComps.Length > 3 ? addressComps[3] : "",
+                            addressComps.Length > 4 ? addressComps[4] : "",
+                            addressComps.Length > 5 ? addressComps[5] : "",
+                            addressComps.Length > 6 ? addressComps[6] : ""
+                        };
+                        if (parts.Any(p => !string.IsNullOrEmpty(p)))
+                            Add("ADR;HOME;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:" + string.Join(";", parts.Select(part => EncodeQuotedPrintable(part, 998, true))));
+                    }
+                    if (!string.IsNullOrEmpty(c.Organization))
+                        Add("ORG;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:" + EncodeQP(c.Organization));
+                    if (!string.IsNullOrEmpty(c.Website))
+                        AppendRaw($"URL:{Text(c.Website)}");
+                    if (!string.IsNullOrEmpty(c.Note))
+                        Add("NOTE;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:" + EncodeQP(c.Note));
+                    if (!string.IsNullOrEmpty(c.PhotoBase64))
+                        AppendRaw($"PHOTO;ENCODING=BASE64;TYPE={TSImageHelper.DetectMimeTypeFromBase64(c.PhotoBase64)}:\r\n{TSImageHelper.FoldBase64(c.PhotoBase64)}");
+                }
+                else
+                {
+                    Add(isV40 ? "VERSION:4.0" : "VERSION:3.0");
+                    Add($"PRODID:-//{Application.ProductName}//{TS_VersionEngine.TS_SoftwareVersion(1)}//EN");
+                    string uid = c.VCardUid;
+                    if (isV40)
+                    {
+                        if (string.IsNullOrWhiteSpace(uid))
+                            Add($"UID:urn:uuid:{c.Id:D}");
+                        else if (Regex.IsMatch(uid, @"\A[A-Za-z][A-Za-z0-9+.-]*:[!-~]+\z") &&
+                                 Uri.IsWellFormedUriString(uid, UriKind.Absolute))
+                            Add("UID:" + uid);
+                        else
+                            AddText("UID;VALUE=text", uid);
+                    }
+                    else
+                    {
+                        AddText("UID", string.IsNullOrWhiteSpace(uid) ? c.Id.ToString("D") : uid);
+                    }
+                    Add($"N:{Text(c.LastName)};{Text(c.FirstName)};{Text(c.MiddleName)};;");
+                    AddText("FN", displayName);
+                    if (c.Birthday.HasValue)
+                    {
+                        string format = isV40 ? "yyyyMMdd" : "yyyy-MM-dd";
+                        Add("BDAY:" + c.Birthday.Value.ToString(format, CultureInfo.InvariantCulture));
+                    }
+                    AddPhone("cell", c.PhoneMobile);
+                    AddPhone("home", c.PhoneHome);
+                    AddPhone("work", c.PhoneWork);
+                    string emailProperty = isV40 ? "EMAIL" : "EMAIL;TYPE=INTERNET";
+                    AddText(emailProperty, c.Email1);
+                    AddText(emailProperty, c.Email2);
+                    AddText(emailProperty, c.Email3);
+                    var addressComps = SplitStoredAddress(c.Address ?? "");
+                    var addressParts = Enumerable.Range(0, 7).Select(i => i < addressComps.Length ? addressComps[i] : "").ToArray();
+                    if (addressParts.Any(p => !string.IsNullOrEmpty(p)))
+                        Add((isV40 ? "ADR;TYPE=home:" : "ADR;TYPE=HOME:") + string.Join(";", addressParts));
+                    AddText("ORG", c.Organization);
+                    if (!string.IsNullOrEmpty(c.Website))
+                        Add("URL:" + c.Website.Replace("\r", "%0D").Replace("\n", "%0A"));
+                    AddText("NOTE", c.Note);
+                    if (!string.IsNullOrEmpty(c.PhotoBase64))
+                    {
+                        string photo = Regex.Replace(c.PhotoBase64, @"\s+", "");
+                        string mime = TSImageHelper.DetectMimeTypeFromBase64(photo);
+                        if (isV40)
+                            Add($"PHOTO:data:{mime};base64,{photo}");
+                        else
+                            Add($"PHOTO;ENCODING=b;TYPE={mime.Substring(mime.IndexOf('/') + 1).ToUpperInvariant()}:{photo}");
+                    }
+                }
+                output.Append(ApplyStoredProperties(c, CurrentVersion, body.ToString())).Append("END:VCARD\r\n");
             }
-            File.WriteAllText(filePath, sb.ToString(), Encoding.UTF8);
+            WriteContactFile(filePath, temp => File.WriteAllText(temp, output.ToString(), new UTF8Encoding(false)));
         }
         // CSV LOAD/SAVE
         // ======================================================================================================
         public void LoadCsv(string filePath)
         {
-            var records = ParseCsvRecords(File.ReadAllText(filePath, Encoding.UTF8));
-            if (records.Count == 0)
-            {
-                contactsById.Clear();
-                return;
-            }
-            var headers = records[0];
-            var map = BuildCsvHeaderMap(headers);
-            var contactList = new PrefixModule[records.Count - 1];
-            Parallel.For(1, records.Count, i =>
-            {
-                var values = records[i];
-                if (values.Length == 0 || values.All(v => string.IsNullOrEmpty(v))) return;
-                contactList[i - 1] = ParseCsvRow(headers, map, values);
-            });
-            var parsedContacts = contactList.Where(contact => contact != null).ToList();
+            var parsedContacts = ReadCsvContacts(filePath);
+            if (parsedContacts.Count == 0) return;
             contactsById.Clear();
             foreach (var contact in parsedContacts)
                 AddContact(contact);
         }
-        // MERGE LOAD CSV: Adds contacts without clearing existing ones; skips duplicates based on name/phone
-        // Returns the number of skipped (duplicate) contacts
+        // MERGE LOAD CSV: Adds contacts without clearing existing ones; skips duplicates.
+        // Returns the number of skipped (duplicate) contacts.
         // ======================================================================================================
         public int MergeLoadCsv(string filePath)
         {
-            var records = ParseCsvRecords(File.ReadAllText(filePath, Encoding.UTF8));
-            if (records.Count == 0) return 0;
-            var headers = records[0];
-            var map = BuildCsvHeaderMap(headers);
-            var contactList = new PrefixModule[records.Count - 1];
-            Parallel.For(1, records.Count, i =>
-            {
-                var values = records[i];
-                if (values.Length == 0 || values.All(v => string.IsNullOrEmpty(v))) return;
-                contactList[i - 1] = ParseCsvRow(headers, map, values);
-            });
+            var contactList = ReadCsvContacts(filePath);
             int skippedCount = 0;
             foreach (var contact in contactList)
             {
@@ -1127,8 +1195,46 @@ namespace VCardix{
             }
             return skippedCount;
         }
-        // CSV HELPERS: Unified header mapping + row parsing shared by LoadCsv and MergeLoadCsv
-        // ======================================================================================================
+        // Validate and stage the entire import before replacing or merging contacts.
+        private List<PrefixModule> ReadCsvContacts(string filePath)
+        {
+            var records = ParseCsvRecords(File.ReadAllText(filePath, Encoding.UTF8));
+            int headerIndex = records.FindIndex(row => row.Any(value => !string.IsNullOrWhiteSpace(value)));
+            if (headerIndex < 0) return new List<PrefixModule>();
+
+            var headers = records[headerIndex];
+            var map = BuildCsvHeaderMap(headers);
+            if (!map.Values.Any(IsCsvContactColumn))
+                throw new InvalidDataException("The CSV header contains no recognized contact columns.");
+
+            var contacts = new List<PrefixModule>();
+            for (int i = headerIndex + 1; i < records.Count; i++)
+            {
+                var values = records[i];
+                if (values.All(string.IsNullOrWhiteSpace)) continue;
+                if (values.Length != headers.Length)
+                    throw new InvalidDataException($"CSV record {i + 1} has {values.Length} fields; expected {headers.Length}.");
+
+                var contact = ParseCsvRow(headers, map, values);
+                if (contact != null) contacts.Add(contact);
+            }
+            return contacts;
+        }
+
+        private static bool IsCsvContactColumn(string target)
+        {
+            switch (target)
+            {
+                case "FirstName": case "MiddleName": case "LastName": case "Birthday":
+                case "Organization": case "Note": case "Website": case "PhotoBase64":
+                case "PhoneMobile": case "PhoneHome": case "PhoneWork": case "PhoneValue":
+                case "Email1": case "Email2": case "Email3": case "EmailValue": case "Address":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         private Dictionary<string, string> BuildCsvHeaderMap(string[] headers)
         {
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1188,7 +1294,7 @@ namespace VCardix{
         {
             var contact = new PrefixModule { Id = Guid.NewGuid() };
             var phones = new List<(string type, string value)>();
-            var emails = new List<(string type, string value)>();
+            var emails = new List<string>();
             string addressPoBox = null, addressExtended = null, addressStreet = null, addressCity = null,
                    addressRegion = null, addressPostal = null, addressCountry = null, addressFormatted = null;
             for (int col = 0; col < headers.Length && col < values.Length; col++)
@@ -1222,23 +1328,15 @@ namespace VCardix{
                     case "Email1": contact.Email1 = val; break;
                     case "Email2": contact.Email2 = val; break;
                     case "Email3": contact.Email3 = val; break;
-                    case "PhoneType":
-                        if (col + 1 < headers.Length && col + 1 < values.Length &&
-                            map.TryGetValue(headers[col + 1]?.Trim(), out string nextTarget) && nextTarget == "PhoneValue")
-                        {
-                            string phoneVal = values[col + 1]?.Trim();
-                            if (!string.IsNullOrEmpty(phoneVal))
-                                phones.Add((val, phoneVal));
-                        }
+                    case "PhoneValue":
+                        string phoneLabel = "";
+                        if (col > 0 && map.TryGetValue(headers[col - 1].Trim(), out string previousTarget) &&
+                            previousTarget == "PhoneType")
+                            phoneLabel = values[col - 1].Trim();
+                        phones.Add((phoneLabel, val));
                         break;
-                    case "EmailType":
-                        if (col + 1 < headers.Length && col + 1 < values.Length &&
-                            map.TryGetValue(headers[col + 1]?.Trim(), out string nextEmailTarget) && nextEmailTarget == "EmailValue")
-                        {
-                            string emailVal = values[col + 1]?.Trim();
-                            if (!string.IsNullOrEmpty(emailVal))
-                                emails.Add((val, emailVal));
-                        }
+                    case "EmailValue":
+                        emails.Add(val);
                         break;
                     case "Address":
                         string lowerHeader = header.ToLowerInvariant();
@@ -1263,6 +1361,7 @@ namespace VCardix{
                         break;
                 }
             }
+            var untypedPhones = new List<string>();
             foreach (var (type, value) in phones)
             {
                 string lowerType = type.ToLowerInvariant();
@@ -1272,17 +1371,22 @@ namespace VCardix{
                     contact.PhoneHome = value;
                 else if (lowerType.Contains("work") || lowerType.Contains("iş") || lowerType.Contains("business") || lowerType.Contains("office") || lowerType.Contains("company"))
                     contact.PhoneWork = value;
-                else if (string.IsNullOrEmpty(contact.PhoneMobile))
-                    contact.PhoneMobile = value;
+                else
+                    untypedPhones.Add(value);
             }
-            int emailIdx = 0;
-            foreach (var (type, value) in emails)
+            foreach (var value in untypedPhones)
             {
-                if (emailIdx == 0) contact.Email1 = value;
-                else if (emailIdx == 1) contact.Email2 = value;
-                else if (emailIdx == 2) contact.Email3 = value;
-                emailIdx++;
-                if (emailIdx >= 3) break;
+                if (string.IsNullOrEmpty(contact.PhoneMobile)) contact.PhoneMobile = value;
+                else if (string.IsNullOrEmpty(contact.PhoneHome)) contact.PhoneHome = value;
+                else if (string.IsNullOrEmpty(contact.PhoneWork)) contact.PhoneWork = value;
+                else break;
+            }
+            foreach (var value in emails)
+            {
+                if (string.IsNullOrEmpty(contact.Email1)) contact.Email1 = value;
+                else if (string.IsNullOrEmpty(contact.Email2)) contact.Email2 = value;
+                else if (string.IsNullOrEmpty(contact.Email3)) contact.Email3 = value;
+                else break;
             }
             // Fall back to Google's formatted address when no structured parts are present
             if (string.IsNullOrEmpty(addressStreet) && !string.IsNullOrEmpty(addressFormatted))
@@ -1302,9 +1406,39 @@ namespace VCardix{
                 adrParts[6] = addressCountry ?? "";
                 contact.Address = JoinStoredAddress(adrParts);
             }
+            if (string.IsNullOrEmpty(contact.FirstName) && string.IsNullOrEmpty(contact.MiddleName) &&
+                string.IsNullOrEmpty(contact.LastName) && string.IsNullOrEmpty(contact.Organization) &&
+                string.IsNullOrEmpty(contact.Note) && string.IsNullOrEmpty(contact.Website) &&
+                string.IsNullOrEmpty(contact.PhotoBase64) && string.IsNullOrEmpty(contact.PhoneMobile) &&
+                string.IsNullOrEmpty(contact.PhoneHome) && string.IsNullOrEmpty(contact.PhoneWork) &&
+                string.IsNullOrEmpty(contact.Email1) && string.IsNullOrEmpty(contact.Email2) &&
+                string.IsNullOrEmpty(contact.Email3) && string.IsNullOrEmpty(contact.Address) &&
+                !contact.Birthday.HasValue)
+                return null;
             return contact;
         }
-        public void SaveCsv(string filePath, bool includePhoto = false){
+        private static void WriteContactFile(string filePath, Action<string> write)
+        {
+            string destination = Path.GetFullPath(filePath);
+            string stagingPath = Path.Combine(Path.GetDirectoryName(destination), "." + Path.GetRandomFileName() + ".tmp");
+            try
+            {
+                write(stagingPath);
+                if (File.Exists(destination)) File.Replace(stagingPath, destination, null);
+                else File.Move(stagingPath, destination);
+            }
+            finally
+            {
+                if (File.Exists(stagingPath)) File.Delete(stagingPath);
+            }
+        }
+
+        public void SaveCsv(string filePath, bool includePhoto = false)
+        {
+            WriteContactFile(filePath, temp => WriteCsv(temp, includePhoto));
+        }
+
+        private void WriteCsv(string filePath, bool includePhoto){
             using (var sw = new StreamWriter(filePath, false, Encoding.UTF8)){
                 // Google Contacts compatible export (Label-based headers, 2026 format)
                 string header = "\"First Name\",\"Middle Name\",\"Last Name\",\"Organization Name\",\"Birthday\",\"Notes\"," +
@@ -1342,7 +1476,7 @@ namespace VCardix{
                     var row = new List<string>{
                         EscapeCsv(c.FirstName), EscapeCsv(c.MiddleName), EscapeCsv(c.LastName),
                         EscapeCsv(c.Organization),
-                        c.Birthday?.ToString("yyyy-MM-dd") ?? "",
+                        c.Birthday?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "",
                         EscapeCsv(c.Note),
                         EscapeCsv("Homepage"), EscapeCsv(c.Website),
                         // E-Mails
@@ -1366,7 +1500,7 @@ namespace VCardix{
                 }
             }
         }
-        // ESCAPE CSV & PARSE CSV LINE
+        // ESCAPE CSV
         // ======================================================================================================
         private string EscapeCsv(string s){
             if (string.IsNullOrEmpty(s))
@@ -1377,122 +1511,95 @@ namespace VCardix{
             }
             return s;
         }
-        private string[] ParseCsvLine(string line){
-            var values = new List<string>();
-            var sb = new StringBuilder();
-            int i = 0;
-            bool inQuotes = false;
-            while (i < line.Length){
-                char c = line[i];
-                if (c == '"'){
-                    if (inQuotes && i + 1 < line.Length && line[i + 1] == '"'){
-                        sb.Append('"');
-                        i++;
-                    }else{
-                        inQuotes = !inQuotes;
-                    }
-                }else if (c == ',' && !inQuotes){
-                    values.Add(sb.ToString());
-                    sb.Clear();
-                }else{
-                    sb.Append(c);
-                }
-                i++;
-            }
-            values.Add(sb.ToString());
-            return values.ToArray();
-        }
-        // CSV RECORD PARSER: Splits an entire CSV file into records (rows),
-        // respecting quoted fields so that embedded newlines in a field (e.g. a multi-line Note)
-        // do not split the record.
-        // ======================================================================================================
+        // Parse complete records, preserving line endings inside quoted values.
         private static List<string[]> ParseCsvRecords(string text)
         {
             var records = new List<string[]>();
             var fields = new List<string>();
-            var sb = new StringBuilder();
-            bool inQuotes = false;
-            int i = 0;
-            while (i < text.Length){
+            var field = new StringBuilder();
+            bool inQuotes = false, afterQuote = false, startedField = false;
+
+            for (int i = 0; i < text.Length; i++)
+            {
                 char c = text[i];
-                if (c == '"'){
-                    if (inQuotes && i + 1 < text.Length && text[i + 1] == '"'){
-                        sb.Append('"');
+                if (inQuotes)
+                {
+                    if (c != '"') field.Append(c);
+                    else if (i + 1 < text.Length && text[i + 1] == '"')
+                    {
+                        field.Append('"');
                         i++;
-                    }else{
-                        inQuotes = !inQuotes;
                     }
-                }else if (c == ',' && !inQuotes){
-                    fields.Add(sb.ToString());
-                    sb.Clear();
-                }else if ((c == '\r' || c == '\n') && !inQuotes){
-                    // End of record (outside quotes)
-                    fields.Add(sb.ToString());
-                    records.Add(fields.ToArray());
-                    fields.Clear();
-                    sb.Clear();
-                    // Skip \r\n as one break
-                    if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
-                        i++;
-                }else{
-                    sb.Append(c);
+                    else
+                    {
+                        inQuotes = false;
+                        afterQuote = true;
+                    }
                 }
-                i++;
+                else if (c == ',' || c == '\r' || c == '\n')
+                {
+                    fields.Add(field.ToString());
+                    field.Clear();
+                    startedField = afterQuote = false;
+                    if (c != ',')
+                    {
+                        records.Add(fields.ToArray());
+                        fields.Clear();
+                        if (c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
+                    }
+                }
+                else if (afterQuote)
+                {
+                    if (c != ' ' && c != '\t')
+                        throw new InvalidDataException($"Unexpected character after a quoted field in CSV record {records.Count + 1}.");
+                }
+                else if (c == '"')
+                {
+                    if (startedField)
+                        throw new InvalidDataException($"Unexpected quote in an unquoted field in CSV record {records.Count + 1}.");
+                    inQuotes = startedField = true;
+                }
+                else
+                {
+                    startedField = true;
+                    field.Append(c);
+                }
             }
-            // Trailing record without trailing newline
-            if (sb.Length > 0 || fields.Count > 0){
-                fields.Add(sb.ToString());
+
+            if (inQuotes)
+                throw new InvalidDataException($"Unclosed quoted field in CSV record {records.Count + 1}.");
+            if (startedField || fields.Count > 0)
+            {
+                fields.Add(field.ToString());
                 records.Add(fields.ToArray());
             }
             return records;
         }
         // JSON LOAD/SAVE
         // ======================================================================================================
-        public void LoadJson(string filePath){
-            if (!File.Exists(filePath)) return;
-            string json = File.ReadAllText(filePath, Encoding.UTF8);
-            if (string.IsNullOrWhiteSpace(json)) return;
-            var serializer = new JavaScriptSerializer{ MaxJsonLength = Int32.MaxValue };
-            var contacts = serializer.Deserialize<List<PrefixModule>>(json);
-            if (contacts == null) return;
-            var parsedContacts = new List<PrefixModule>();
-            foreach (var contact in contacts){
-                if (contact == null) continue;
-                if (contact.Id == Guid.Empty)
-                    contact.Id = Guid.NewGuid();
-                parsedContacts.Add(contact);
-            }
-            contactsById.Clear();
-            foreach (var contact in parsedContacts)
-                AddContact(contact);
+        private static List<PrefixModule> ReadJsonContacts(string filePath)
+        {
+            string text = File.ReadAllText(filePath, StrictVCardUtf8);
+            if (string.IsNullOrWhiteSpace(text)) throw new FormatException("The JSON contact file is empty.");
+            var serializer = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
+            var contacts = serializer.Deserialize<List<PrefixModule>>(text);
+            if (contacts == null || contacts.Any(c => c == null)) throw new FormatException("The JSON contact list is invalid.");
+            return contacts;
         }
-        // MERGE LOAD JSON: Adds contacts without clearing existing ones; skips duplicates based on name/phone
-        // Returns the number of skipped (duplicate) contacts
-        // ======================================================================================================
-        public int MergeLoadJson(string filePath){
-            if (!File.Exists(filePath)) return 0;
-            string json = File.ReadAllText(filePath, Encoding.UTF8);
-            if (string.IsNullOrWhiteSpace(json)) return 0;
-            var serializer = new JavaScriptSerializer{ MaxJsonLength = Int32.MaxValue };
-            var contacts = serializer.Deserialize<List<PrefixModule>>(json);
-            if (contacts == null || contacts.Count == 0) return 0;
-            int skippedCount = 0;
-            foreach (var contact in contacts){
-                if (contact == null) continue;
-                // Check for duplicates before adding
-                bool isDuplicate = contactsById.Values.Any(existing => existing.IsDuplicateWith(contact));
-                if (!isDuplicate)
-                {
-                    if (contact.Id == Guid.Empty || contactsById.ContainsKey(contact.Id))
-                        contact.Id = Guid.NewGuid();
-                    AddContact(contact);
-                }
-                else
-                {
-                    skippedCount++;
-                }
+
+        public void LoadJson(string filePath) => ReplaceContacts(ReadJsonContacts(filePath));
+
+        public int MergeLoadJson(string filePath)
+        {
+            var parsed = ReadJsonContacts(filePath);
+            int skipped = 0;
+            foreach (var contact in parsed)
+            {
+                if (contactsById.Values.Any(existing => existing.IsDuplicateWith(contact))) { skipped++; continue; }
+                if (contact.Id == Guid.Empty || contactsById.ContainsKey(contact.Id)) contact.Id = Guid.NewGuid();
+                AddContact(contact);
             }
-            return skippedCount;
+            return skipped;
         }
         public void SaveJson(string filePath){
             var serializer = new JavaScriptSerializer{ MaxJsonLength = Int32.MaxValue };
@@ -1500,6 +1607,11 @@ namespace VCardix{
                 .Select(c => new PrefixModule
                 {
                     Id = c.Id,
+                    VCardUid = c.VCardUid,
+                    VCardSourceVersion = c.VCardSourceVersion,
+                    VCardProperties = c.VCardProperties,
+                    VCardPrimaryFields = c.VCardPrimaryFields,
+                    VCardOriginalValues = c.VCardOriginalValues,
                     FirstName = c.FirstName,
                     MiddleName = c.MiddleName,
                     LastName = c.LastName,
@@ -1523,7 +1635,7 @@ namespace VCardix{
             // local UTC offset (e.g. 17 May -> 16 May). Saving Birthday as Utc wall-clock keeps the
             // date exact across round-trips without mutating the in-memory contacts.
             string json = serializer.Serialize(orderedContacts);
-            File.WriteAllText(filePath, json, Encoding.UTF8);
+            WriteContactFile(filePath, temp => File.WriteAllText(temp, json, Encoding.UTF8));
         }
         // DYNAMIC ADVANCED SEARCH ENGINE
         // ======================================================================================================
@@ -1551,8 +1663,7 @@ namespace VCardix{
             }
             var resized = ResizeImageToDeviceDpi(newImage, pictureBox.Width, pictureBox.Height, TSDpiHelper.EffectiveDpi(pictureBox));
             pictureBox.Image = resized;
-            if (old != null)
-                old.Dispose();
+            old?.Dispose();
             if (!ReferenceEquals(old, newImage))
                 newImage.Dispose();
         }

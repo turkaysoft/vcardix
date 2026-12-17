@@ -743,7 +743,6 @@
             this.fileToolStripMenuItem.DropDownItems.AddRange(new System.Windows.Forms.ToolStripItem[] {
             this.importFileToolStripMenuItem,
             this.exportFileToolStripMenuItem});
-            this.fileToolStripMenuItem.ImageAlign = System.Drawing.ContentAlignment.MiddleCenter;
             this.fileToolStripMenuItem.Name = "fileToolStripMenuItem";
             this.fileToolStripMenuItem.Size = new System.Drawing.Size(37, 20);
             this.fileToolStripMenuItem.Text = "File";
@@ -770,7 +769,6 @@
             this.vcard21ToolStripMenuItem,
             this.vcard30ToolStripMenuItem,
             this.vcard40ToolStripMenuItem});
-            this.vCardVersionToolStripMenuItem.ImageAlign = System.Drawing.ContentAlignment.MiddleCenter;
             this.vCardVersionToolStripMenuItem.Name = "vCardVersionToolStripMenuItem";
             this.vCardVersionToolStripMenuItem.Size = new System.Drawing.Size(89, 20);
             this.vCardVersionToolStripMenuItem.Text = "VCardVersion";
@@ -806,7 +804,6 @@
             this.sortingFirstNameToolStripMenuItem,
             this.sortingLastNameToolStripMenuItem,
             this.sortingPhoneToolStripMenuItem});
-            this.sortingModeToolStripMenuItem.ImageAlign = System.Drawing.ContentAlignment.MiddleCenter;
             this.sortingModeToolStripMenuItem.Name = "sortingModeToolStripMenuItem";
             this.sortingModeToolStripMenuItem.Size = new System.Drawing.Size(88, 20);
             this.sortingModeToolStripMenuItem.Text = "SortingMode";
@@ -856,7 +853,6 @@
             this.languageToolStripMenuItem,
             this.startupToolStripMenuItem,
             this.checkForUpdatesToolStripMenuItem});
-            this.settingsToolStripMenuItem.ImageAlign = System.Drawing.ContentAlignment.MiddleCenter;
             this.settingsToolStripMenuItem.Name = "settingsToolStripMenuItem";
             this.settingsToolStripMenuItem.Size = new System.Drawing.Size(61, 20);
             this.settingsToolStripMenuItem.Text = "Settings";
@@ -1042,7 +1038,6 @@
             // 
             // donateToolStripMenuItem
             // 
-            this.donateToolStripMenuItem.ImageAlign = System.Drawing.ContentAlignment.MiddleCenter;
             this.donateToolStripMenuItem.Name = "donateToolStripMenuItem";
             this.donateToolStripMenuItem.ShortcutKeys = ((System.Windows.Forms.Keys)(((System.Windows.Forms.Keys.Control | System.Windows.Forms.Keys.Alt) 
             | System.Windows.Forms.Keys.D)));
@@ -1052,7 +1047,6 @@
             // 
             // aboutToolStripMenuItem
             // 
-            this.aboutToolStripMenuItem.ImageAlign = System.Drawing.ContentAlignment.MiddleCenter;
             this.aboutToolStripMenuItem.Name = "aboutToolStripMenuItem";
             this.aboutToolStripMenuItem.ShortcutKeys = System.Windows.Forms.Keys.F12;
             this.aboutToolStripMenuItem.Size = new System.Drawing.Size(52, 20);

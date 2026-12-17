@@ -97,8 +97,10 @@ namespace VCardix{
         // ======================================================================================================
         private int startup_status, themeSystem;
         private readonly int i_upload_size = 100;
-        bool save_status = true;
-        // Checks whether the data has changed (true = saved/exported)
+        private bool save_status = true;
+        private bool contactFileOperationInProgress;
+        private bool saveOnCloseInProgress;
+        // Tracks edits in the contact input controls, separate from export state.
         private bool dataChanged = false;
         // Auto-save mode: automatically updates when the selected person's field changes
         private bool autoSaveEnabled = true;
@@ -239,15 +241,15 @@ namespace VCardix{
         }
         // GET PERSON DATA FROM INPUTS
         // ====================================================================================================== 
-        private PrefixModule GetContactFromInputs(){
-            var selectedContact = ContactList.SelectedItem as PrefixModule;
+        private PrefixModule GetContactFromInputs(PrefixModule selectedContact = null){
+            selectedContact = selectedContact ?? ContactList.SelectedItem as PrefixModule;
             var contact = new PrefixModule{
                 Id = selectedContact?.Id ?? Guid.NewGuid(),
                 FirstName = textBoxFirstName.Text.Trim(),
                 MiddleName = textBoxMiddleName.Text.Trim(),
                 LastName = textBoxLastName.Text.Trim(),
                 // Save the birth date only if the user has manually changed it
-                Birthday = (dateTimePickerBirthday.Checked && birthdayUserChanged) ? (DateTime?)dateTimePickerBirthday.Value.Date : null,
+                Birthday = birthdayUserChanged ? (dateTimePickerBirthday.Checked ? (DateTime?)dateTimePickerBirthday.Value.Date : null) : selectedContact?.Birthday,
                 PhoneMobile = textBoxPhoneMobile.Text.Trim(),
                 PhoneHome = textBoxPhoneHome.Text.Trim(),
                 PhoneWork = textBoxPhoneWork.Text.Trim(),
@@ -270,65 +272,13 @@ namespace VCardix{
             dataChanged = true;
             save_status = false;
         }
-        // Clear data change flags (after import/export)
-        private void ClearDataChangedFlags(){
-            dataChanged = false;
-            save_status = true;
-        }
-        // AUTO SAVE
-        // ======================================================================================================
-        // Automatically update if the selected person's fields have changed
+        // Apply field edits to the contact whose details are displayed. When a selection
+        // change fires, SelectedItem already refers to the next contact.
         private void AutoSaveCurrentContact(){
-            if (!autoSaveEnabled) return;
-            if (!dataChanged) return;
-            if (!(ContactList.SelectedItem is PrefixModule selected)) return;
-            if (lastSelectedContactId == null || lastSelectedContactId != selected.Id) return;
-            // Check whether one of the fields has been changed
-            var current = GetContactFromInputs();
-            bool hasChanges = false;
-            // hasChanges = if the current value differs from the value in the UI
-            // IMPORTANT: The birthdayUserChanged and addressUserChanged flags are also taken into account
-            // because GetContactFromInputs may return null or a default value if the user hasn't made any changes
-            if (current.FirstName != selected.FirstName) hasChanges = true;
-            else if (current.MiddleName != selected.MiddleName) hasChanges = true;
-            else if (current.LastName != selected.LastName) hasChanges = true;
-            else if (current.PhoneMobile != selected.PhoneMobile) hasChanges = true;
-            else if (current.PhoneHome != selected.PhoneHome) hasChanges = true;
-            else if (current.PhoneWork != selected.PhoneWork) hasChanges = true;
-            else if (current.Email1 != selected.Email1) hasChanges = true;
-            else if (current.Email2 != selected.Email2) hasChanges = true;
-            else if (current.Email3 != selected.Email3) hasChanges = true;
-            else if (current.Organization != selected.Organization) hasChanges = true;
-            else if (current.Website != selected.Website) hasChanges = true;
-            else if (current.Note != selected.Note) hasChanges = true;
-            // Birthday: only if the user has actually changed it or if the current value is null or different
-            else if (birthdayUserChanged && current.Birthday != selected.Birthday) hasChanges = true;
-            // Address: only if the user has actually changed it or if the current value is different
-            else if (addressUserChanged && current.Address != selected.Address) hasChanges = true;
-            if (hasChanges){
-                autoSaveEnabled = false; // Prevent an infinite loop
-                // In AutoSave, update only the fields that have changed; preserve the others
-                // First, preserve the current values of the selected items; update only the fields that have changed in the UI
-                var updated = new PrefixModule{
-                    Id = selected.Id,
-                    FirstName = current.FirstName,
-                    MiddleName = current.MiddleName,
-                    LastName = current.LastName,
-                    Birthday = birthdayUserChanged ? current.Birthday : selected.Birthday,
-                    PhoneMobile = current.PhoneMobile,
-                    PhoneHome = current.PhoneHome,
-                    PhoneWork = current.PhoneWork,
-                    Email1 = current.Email1,
-                    Email2 = current.Email2,
-                    Email3 = current.Email3,
-                    Address = addressUserChanged ? current.Address : selected.Address,
-                    Organization = current.Organization,
-                    Website = current.Website,
-                    Note = current.Note,
-                    PhotoBase64 = selected.PhotoBase64
-                };
-                VCardManager.UpdateContact(selected.Id, updated);
-                autoSaveEnabled = true;
+            if (!autoSaveEnabled || !dataChanged || !lastSelectedContactId.HasValue) return;
+            var previous = VCardManager.ContactsList.FirstOrDefault(c => c.Id == lastSelectedContactId.Value);
+            if (previous == null) return;
+            if (VCardManager.UpdateContact(previous.Id, GetContactFromInputs(previous))){
                 dataChanged = false;
             }
         }
@@ -372,9 +322,8 @@ namespace VCardix{
         // CLEAR UI
         // ====================================================================================================== 
         private void CleanUI(){
-            textBoxSearch.Text = string.Empty;
-            //
             autoSaveEnabled = false; // Prevent events from being triggered during UI cleanup
+            textBoxSearch.Text = string.Empty;
             //
             textBoxFirstName.Text = string.Empty;
             textBoxMiddleName.Text = string.Empty;
@@ -623,6 +572,7 @@ namespace VCardix{
                 using (var ms = new MemoryStream()){
                     originalImage.Save(ms, ImageFormat.Png);
                     string base64 = Convert.ToBase64String(ms.ToArray());
+                    AutoSaveCurrentContact();
                     selected.ClearPhoto();
                     selected.PhotoBase64 = base64;
                     TSImageHelper.SetPictureBoxImage(ContactUserImage, selected.PhotoImage);
@@ -642,6 +592,7 @@ namespace VCardix{
         // ====================================================================================================== 
         private void TextBoxSearch_TextChanged(object sender, EventArgs e){
             try{
+                AutoSaveCurrentContact();
                 var results = VCardManager.SearchContacts(textBoxSearch.Text.Trim());
                 ContactList.Items.Clear();
                 ContactList.Items.AddRange(results.OrderBy(c => TSNaturalSortKey(c.FullName)).ToArray());
@@ -705,6 +656,7 @@ namespace VCardix{
             RefreshContactList("PhoneMobile", c => c.PhoneMobile);
         }
         private void RefreshContactList(string displayMember, Func<PrefixModule, string> orderBySelector){
+            AutoSaveCurrentContact();
             var selectedContact = ContactList.SelectedItem as PrefixModule;
             Guid? selectedId = selectedContact?.Id;
             var sortedItems = VCardManager.ContactsList.OrderBy(c => TSNaturalSortKey(orderBySelector(c))).ToList();
@@ -735,11 +687,12 @@ namespace VCardix{
         // IMPORT FILE & DRAG AND DROP
         // ====================================================================================================== 
         private void VCardix_DragEnter(object sender, DragEventArgs e){
-            if (e.Data.GetDataPresent(DataFormats.FileDrop)){
+            if (!contactFileOperationInProgress && !saveOnCloseInProgress && e.Data.GetDataPresent(DataFormats.FileDrop)){
                 e.Effect = DragDropEffects.Copy;
             }
         }
         private async void VCardix_DragDrop(object sender, DragEventArgs e){
+            if (contactFileOperationInProgress || saveOnCloseInProgress) return;
             TSGetLangs software_lang = new TSGetLangs(lang_path);
             if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
             string[] drop_files = (string[])e.Data.GetData(DataFormats.FileDrop);
@@ -764,65 +717,8 @@ namespace VCardix{
                         return;
                     }
                 }
-                if (ext == ".vcf" || ext == ".csv" || ext == ".json"){
-                    bool mergeMode = false;
-                    if (ContactList.Items.Count > 0){
-                        var import_warning = TS_MessageBoxEngine.TS_MessageBox(this, 10, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_import_warning_merge"), "\n\n", "\n\n", "\n\n"));
-                        if (import_warning == DialogResult.Cancel){ return; }
-                        if (import_warning == DialogResult.No){
-                            mergeMode = true;
-                        }
-                    }
-                    LoadSaveTitle(0);
-                    if (ext == ".vcf"){
-                        int skippedCount = 0;
-                        if (mergeMode){
-                            skippedCount = await Task.Run(() => VCardManager.MergeLoadVcf(drop_file));
-                        }else{
-                            await Task.Run(() => VCardManager.LoadVcf(drop_file));
-                            VCardVersionChanger(VCardManager.CurrentVersion);
-                        }
-                        if (!mergeMode) VCardVersionChanger(VCardManager.CurrentVersion);
-                        RefreshList();
-                        LoadSaveTitle(2);
-                        string msgKey = mergeMode ? "vcui_vcard_merge_success" : "vcui_vcard_import_success";
-                        string msg = software_lang.TSReadLangs("VCardixUI", msgKey);
-                        if (mergeMode && skippedCount > 0)
-                            msg = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_merge_skipped"), msg, skippedCount);
-                        TS_MessageBoxEngine.TS_MessageBox(this, 1, msg);
-                    }else if (ext == ".csv"){
-                        int skippedCount = 0;
-                        if (mergeMode){
-                            skippedCount = await Task.Run(() => VCardManager.MergeLoadCsv(drop_file));
-                        }else{
-                            await Task.Run(() => VCardManager.LoadCsv(drop_file));
-                        }
-                        RefreshList();
-                        LoadSaveTitle(2);
-                        string msgKey = mergeMode ? "vcui_csv_merge_success" : "vcui_csv_import_success";
-                        string msg = software_lang.TSReadLangs("VCardixUI", msgKey);
-                        if (mergeMode && skippedCount > 0)
-                            msg = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_merge_skipped"), msg, skippedCount);
-                        TS_MessageBoxEngine.TS_MessageBox(this, 1, msg);
-                    }else if (ext == ".json"){
-                        int skippedCount = 0;
-                        if (mergeMode){
-                            skippedCount = await Task.Run(() => VCardManager.MergeLoadJson(drop_file));
-                        }else{
-                            await Task.Run(() => VCardManager.LoadJson(drop_file));
-                            VCardVersionChanger(VCardManager.CurrentVersion);
-                        }
-                        if (!mergeMode) VCardVersionChanger(VCardManager.CurrentVersion);
-                        RefreshList();
-                        LoadSaveTitle(2);
-                        string msgKey = mergeMode ? "vcui_json_merge_success" : "vcui_json_import_success";
-                        string msg = software_lang.TSReadLangs("VCardixUI", msgKey);
-                        if (mergeMode && skippedCount > 0)
-                            msg = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_merge_skipped"), msg, skippedCount);
-                        TS_MessageBoxEngine.TS_MessageBox(this, 1, msg);
-                    }
-                    save_status = true;
-                    dataChanged = false;
+                if (GetContactFileFormat(ext) != null){
+                    await ImportContactsFromFile(drop_file);
                     return;
                 }
                 TS_MessageBoxEngine.TS_MessageBox(this, 2, software_lang.TSReadLangs("VCardixUI", "vcui_dad_filter"));
@@ -830,164 +726,152 @@ namespace VCardix{
                 TS_MessageBoxEngine.TS_MessageBox(this, 3, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_dad_failed"), "\n\n", ex.Message));
             }
         }
-        private async void OpenAndLoadFile(){
+        private static string GetContactFileFormat(string extension){
+            switch (extension.ToLowerInvariant()){
+                case ".vcf": return "vcard";
+                case ".csv": return "csv";
+                case ".json": return "json";
+                default: return null;
+            }
+        }
+        private async Task<T> RunContactFileOperation<T>(int titleMode, Func<T> operation){
+            contactFileOperationInProgress = true;
+            try{
+                LoadSaveTitle(titleMode);
+                Enabled = false;
+                return await Task.Run(operation);
+            }finally{
+                contactFileOperationInProgress = false;
+                Enabled = true;
+                LoadSaveTitle(2);
+            }
+        }
+        private async Task ImportContactsFromFile(string fileName){
+            string format = GetContactFileFormat(Path.GetExtension(fileName)) ?? throw new NotSupportedException(Path.GetExtension(fileName));
             TSGetLangs software_lang = new TSGetLangs(lang_path);
-            using (var ofg = new OpenFileDialog()){
-                ofg.Title = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_select_file"), Application.ProductName);
-                ofg.Filter = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_select_filter"), "(*.vcf;*.csv;*.json)|*.vcf;*.csv;*.json");
-                ofg.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
-                ofg.RestoreDirectory = true;
-                ofg.CheckFileExists = true;
-                ofg.Multiselect = false;
-                if (ofg.ShowDialog() == DialogResult.OK){
-                    try{
-                        string ext = Path.GetExtension(ofg.FileName).ToLower();
-                        bool mergeMode = false;
-                        if (ContactList.Items.Count > 0){
-                            var import_warning = TS_MessageBoxEngine.TS_MessageBox(this, 10, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_import_warning_merge"), "\n\n", "\n\n", "\n\n"));
-                            if (import_warning == DialogResult.Cancel){ return; }
-                            if (import_warning == DialogResult.No){
-                                mergeMode = true;
-                            }
-                        }
-                                                LoadSaveTitle(0);
-                        if (ext == ".vcf"){
-                            int skippedCount = 0;
-                            if (mergeMode){
-                                skippedCount = await Task.Run(() => VCardManager.MergeLoadVcf(ofg.FileName));
-                            }else{
-                                await Task.Run(() => VCardManager.LoadVcf(ofg.FileName));
-                                VCardVersionChanger(VCardManager.CurrentVersion);
-                            }
-                            if (!mergeMode) VCardVersionChanger(VCardManager.CurrentVersion);
-                            RefreshList();
-                            ClearDataChangedFlags();
-                            LoadSaveTitle(2);
-                            string msgKey = mergeMode ? "vcui_vcard_merge_success" : "vcui_vcard_import_success";
-                            string msg = software_lang.TSReadLangs("VCardixUI", msgKey);
-                            if (mergeMode && skippedCount > 0)
-                                msg = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_merge_skipped"), msg, skippedCount);
-                            TS_MessageBoxEngine.TS_MessageBox(this, 1, msg);
-                        }else if (ext == ".csv"){
-                            int skippedCount = 0;
-                            if (mergeMode){
-                                skippedCount = await Task.Run(() => VCardManager.MergeLoadCsv(ofg.FileName));
-                            }else{
-                                await Task.Run(() => VCardManager.LoadCsv(ofg.FileName));
-                            }
-                            RefreshList();
-                            ClearDataChangedFlags();
-                            LoadSaveTitle(2);
-                            string msgKey = mergeMode ? "vcui_csv_merge_success" : "vcui_csv_import_success";
-                            string msg = software_lang.TSReadLangs("VCardixUI", msgKey);
-                            if (mergeMode && skippedCount > 0)
-                                msg = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_merge_skipped"), msg, skippedCount);
-                            TS_MessageBoxEngine.TS_MessageBox(this, 1, msg);
-                        }else if (ext == ".json"){
-                            int skippedCount = 0;
-                            if (mergeMode){
-                                skippedCount = await Task.Run(() => VCardManager.MergeLoadJson(ofg.FileName));
-                            }else{
-                                await Task.Run(() => VCardManager.LoadJson(ofg.FileName));
-                                VCardVersionChanger(VCardManager.CurrentVersion);
-                            }
-                            if (!mergeMode) VCardVersionChanger(VCardManager.CurrentVersion);
-                            RefreshList();
-                            ClearDataChangedFlags();
-                            LoadSaveTitle(2);
-                            string msgKey = mergeMode ? "vcui_json_merge_success" : "vcui_json_import_success";
-                            string msg = software_lang.TSReadLangs("VCardixUI", msgKey);
-                            if (mergeMode && skippedCount > 0)
-                                msg = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_merge_skipped"), msg, skippedCount);
-                            TS_MessageBoxEngine.TS_MessageBox(this, 1, msg);
-                        }
-                        save_status = true;
-                        dataChanged = false;
-                    }catch (Exception ex){
-                        TS_MessageBoxEngine.TS_MessageBox(this, 3, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_select_failed"), "\n\n", ex.Message));
-                    }
+            bool mergeMode = false;
+            if (VCardManager.ContactsList.Count > 0){
+                var warning = TS_MessageBoxEngine.TS_MessageBox(this, 10, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_import_warning_merge"), "\n\n", "\n\n", "\n\n"));
+                if (warning != DialogResult.Yes && warning != DialogResult.No) return;
+                mergeMode = warning == DialogResult.No;
+            }else if (!save_status){
+                var warning = TS_MessageBoxEngine.TS_MessageBox(this, 6, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_import_warning"), "\n\n"));
+                if (warning != DialogResult.Yes) return;
+            }
+
+            AutoSaveCurrentContact();
+            int skippedCount = await RunContactFileOperation(0, () => {
+                switch (format){
+                    case "vcard":
+                        if (mergeMode) return VCardManager.MergeLoadVcf(fileName);
+                        VCardManager.LoadVcf(fileName);
+                        break;
+                    case "csv":
+                        if (mergeMode) return VCardManager.MergeLoadCsv(fileName);
+                        VCardManager.LoadCsv(fileName);
+                        break;
+                    case "json":
+                        if (mergeMode) return VCardManager.MergeLoadJson(fileName);
+                        VCardManager.LoadJson(fileName);
+                        break;
                 }
+                return 0;
+            });
+            // The merged list has not been written to any file.
+            save_status = !mergeMode;
+            if (!mergeMode && format != "csv") VCardVersionChanger(VCardManager.CurrentVersion);
+            RefreshList();
+            string action = mergeMode ? "merge" : "import";
+            string msg = software_lang.TSReadLangs("VCardixUI", $"vcui_{format}_{action}_success");
+            if (mergeMode && skippedCount > 0)
+                msg = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_merge_skipped"), msg, skippedCount);
+            TS_MessageBoxEngine.TS_MessageBox(this, 1, msg);
+        }
+        // IMPORT HEADER BTN CLICK
+        // ======================================================================================================
+        private async void ImportFileToolStripMenuItem_Click(object sender, EventArgs e){
+            if (contactFileOperationInProgress || saveOnCloseInProgress) return;
+            TSGetLangs software_lang = new TSGetLangs(lang_path);
+            try{
+                using (var dlg = new OpenFileDialog()){
+                    dlg.Title = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_select_file"), Application.ProductName);
+                    dlg.Filter = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_select_filter"), "(*.vcf;*.csv;*.json)|*.vcf;*.csv;*.json");
+                    dlg.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+                    dlg.RestoreDirectory = true;
+                    dlg.CheckFileExists = true;
+                    dlg.Multiselect = false;
+                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                        await ImportContactsFromFile(dlg.FileName);
+                }
+            }catch (Exception ex){
+                TS_MessageBoxEngine.TS_MessageBox(this, 3, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_select_failed"), "\n\n", ex.Message));
             }
         }
         // EXPORT FILE
-        // ====================================================================================================== 
-        private async void SaveContactsToFile(){
+        // ======================================================================================================
+        private async Task<bool> SaveContactsToFile(){
             TSGetLangs software_lang = new TSGetLangs(lang_path);
-            if (ContactList.Items.Count == 0){
+            if (VCardManager.ContactsList.Count == 0){
                 TS_MessageBoxEngine.TS_MessageBox(this, 2, software_lang.TSReadLangs("VCardixUI", "vcui_export_warning"));
-                return;
+                return false;
             }
-            using (var dlg = new SaveFileDialog()){
-                dlg.FileName = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_export_name"), Application.ProductName, DateTime.Now.ToString("ddMMyyyy_HHmm"), Path.GetRandomFileName().Replace(".", "").Substring(0, 7));
-                dlg.Title = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_export_file"), Application.ProductName);
-                dlg.Filter = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_export_filter"), "(*.vcf)|*.vcf|", "(*.csv)|*.csv|", "(*.json)|*.json");
-                dlg.DefaultExt = "vcf";
-                dlg.RestoreDirectory = true;
-                dlg.OverwritePrompt = true;
-                dlg.AddExtension = true;
-                dlg.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
-                if (dlg.ShowDialog() != DialogResult.OK){
-                    return;
+
+            string fileName;
+            string format;
+            try{
+                using (var dlg = new SaveFileDialog()){
+                    dlg.FileName = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_export_name"), Application.ProductName, DateTime.Now.ToString("ddMMyyyy_HHmm"), Path.GetRandomFileName().Replace(".", "").Substring(0, 7));
+                    dlg.Title = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_export_file"), Application.ProductName);
+                    dlg.Filter = string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_export_filter"), "(*.vcf)|*.vcf|", "(*.csv)|*.csv|", "(*.json)|*.json");
+                    dlg.DefaultExt = "vcf";
+                    dlg.RestoreDirectory = true;
+                    dlg.OverwritePrompt = true;
+                    dlg.AddExtension = true;
+                    dlg.InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return false;
+                    fileName = dlg.FileName;
                 }
-                try{
-                    string ext = Path.GetExtension(dlg.FileName).ToLower();
-                    LoadSaveTitle(1);
-                    if (ext == ".vcf"){
-                        if (VCardManager.CurrentVersion == VCardVersion.V40){
-                            DialogResult warning_v40 = TS_MessageBoxEngine.TS_MessageBox(this, 6, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_export_40_warning"), "\n\n"));
-                            if (warning_v40 == DialogResult.Yes){
-                                VCardManager.CurrentVersion = VCardVersionChanger();
-                            }else{
-                                return;
-                            }
-                        }else{
-                            VCardManager.CurrentVersion = VCardVersionChanger();
-                        }
-                        await Task.Run(() => VCardManager.SaveVcf(dlg.FileName));
-                        LoadSaveTitle(2);
-                        DialogResult save_aof_warning = TS_MessageBoxEngine.TS_MessageBox(this, 5, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_vcard_export_success"), dlg.FileName, "\n\n"));
-                        if (save_aof_warning == DialogResult.Yes){
-                            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{dlg.FileName}\"") { UseShellExecute = true });
-                        }
-                    }else if (ext == ".csv"){
-                        await Task.Run(() => VCardManager.SaveCsv(dlg.FileName));
-                        LoadSaveTitle(2);
-                        DialogResult save_aof_warning = TS_MessageBoxEngine.TS_MessageBox(this, 5, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_csv_export_success"), dlg.FileName, "\n\n"));
-                        if (save_aof_warning == DialogResult.Yes){
-                            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{dlg.FileName}\"") { UseShellExecute = true });
-                        }
-                    }else if (ext == ".json"){
-                        await Task.Run(() => VCardManager.SaveJson(dlg.FileName));
-                        LoadSaveTitle(2);
-                        DialogResult save_aof_warning = TS_MessageBoxEngine.TS_MessageBox(this, 5, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_json_export_success"), dlg.FileName, "\n\n"));
-                        if (save_aof_warning == DialogResult.Yes){
-                            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{dlg.FileName}\"") { UseShellExecute = true });
-                        }
+
+                string extension = Path.GetExtension(fileName);
+                format = GetContactFileFormat(extension) ?? throw new NotSupportedException(extension);
+                if (format == "vcard"){
+                    var version = VCardVersionChanger();
+                    if (version == VCardVersion.V40){
+                        var warning = TS_MessageBoxEngine.TS_MessageBox(this, 6, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_export_40_warning"), "\n\n"));
+                        if (warning != DialogResult.Yes) return false;
                     }
-                    save_status = true;
-                    dataChanged = false;
+                    VCardManager.CurrentVersion = version;
+                }
+
+                AutoSaveCurrentContact();
+                await RunContactFileOperation(1, () => {
+                    switch (format){
+                        case "vcard": VCardManager.SaveVcf(fileName); break;
+                        case "csv": VCardManager.SaveCsv(fileName); break;
+                        case "json": VCardManager.SaveJson(fileName); break;
+                    }
+                    return true;
+                });
+            }catch (Exception ex){
+                TS_MessageBoxEngine.TS_MessageBox(this, 3, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_export_failed"), "\n\n", ex.Message));
+                return false;
+            }
+
+            save_status = true;
+            var openLocation = TS_MessageBoxEngine.TS_MessageBox(this, 5, string.Format(software_lang.TSReadLangs("VCardixUI", $"vcui_{format}_export_success"), fileName, "\n\n"));
+            if (openLocation == DialogResult.Yes){
+                try{
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{fileName}\"") { UseShellExecute = true });
                 }catch (Exception ex){
-                    TS_MessageBoxEngine.TS_MessageBox(this, 3, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_export_failed"), "\n\n", ex.Message));
+                    // The export is already on disk even if Explorer fails to open it.
+                    TS_MessageBoxEngine.TS_MessageBox(this, 3, ex.Message);
                 }
             }
+            return true;
         }
-        // IMPORT HEADER BTN CLICK
-        // ====================================================================================================== 
-        private void ImportFileToolStripMenuItem_Click(object sender, EventArgs e){
-            TSGetLangs software_lang = new TSGetLangs(lang_path);
-            if (ContactList.Items.Count > 0){
-                var import_warning = TS_MessageBoxEngine.TS_MessageBox(this, 6, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_import_warning"), "\n\n"));
-                if (import_warning == DialogResult.Yes){
-                    OpenAndLoadFile();
-                }
-            }else{
-                OpenAndLoadFile();
-            }
-        }
-        // EXPORT HEADER BTN CLICK
-        // ====================================================================================================== 
-        private void ExportFileToolStripMenuItem_Click(object sender, EventArgs e){
-            SaveContactsToFile();
+        private async void ExportFileToolStripMenuItem_Click(object sender, EventArgs e){
+            if (contactFileOperationInProgress || saveOnCloseInProgress) return;
+            await SaveContactsToFile();
         }
         // LOAD & SAVE TITLE CHANGER
         // ====================================================================================================== 
@@ -1517,38 +1401,33 @@ namespace VCardix{
         }
         // EXIT
         // ======================================================================================================
-        private void VCardix_FormClosing(object sender, FormClosingEventArgs e){
-            // First, automatically save any unsaved changes in the selected user
+        private async void VCardix_FormClosing(object sender, FormClosingEventArgs e){
+            if (e.Cancel) return;
+            if (contactFileOperationInProgress || saveOnCloseInProgress){
+                e.Cancel = true;
+                return;
+            }
+
             AutoSaveCurrentContact();
             if (!save_status){
-                TSGetLangs software_lang = new TSGetLangs(lang_path);
-                var import_warning = TS_MessageBoxEngine.TS_MessageBox(this, 10, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_import_warning_exit"), "\n\n"));
-                if (import_warning == DialogResult.Yes){
-                    try{
-                        // First, check if there are any unsaved changes in the selected user and force a save
-                        if (dataChanged && ContactList.SelectedItem is PrefixModule selected){
-                            autoSaveEnabled = false;
-                            var current = GetContactFromInputs();
-                            current.Id = selected.Id;
-                            current.PhotoBase64 = selected.PhotoBase64;
-                            VCardManager.UpdateContact(selected.Id, current);
-                            autoSaveEnabled = true;
-                            dataChanged = false;
-                        }
-                        SaveContactsToFile();
-                    }catch (Exception ex){
-                        TS_MessageBoxEngine.TS_MessageBox(this, 3, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_export_failed"), "\n\n", ex.Message));
-                        e.Cancel = true;
-                        return;
+                // FormClosing must be cancelled synchronously, before any await.
+                e.Cancel = true;
+                saveOnCloseInProgress = true;
+                try{
+                    TSGetLangs software_lang = new TSGetLangs(lang_path);
+                    var warning = TS_MessageBoxEngine.TS_MessageBox(this, 10, string.Format(software_lang.TSReadLangs("VCardixUI", "vcui_import_warning_exit"), "\n\n"));
+                    if (warning == DialogResult.No){
+                        e.Cancel = false;
+                    }else if (warning == DialogResult.Yes && await SaveContactsToFile()){
+                        BeginInvoke(new Action(Close));
                     }
-                }else if (import_warning == DialogResult.No){
-                    // Close without saving, allow
-                }else if (import_warning == DialogResult.Cancel){
-                    e.Cancel = true;
-                    return;
+                }finally{
+                    saveOnCloseInProgress = false;
                 }
+                if (e.Cancel) return;
             }
             try { SystemEvents.UserPreferenceChanged -= SystemEvents_UserPreferenceChanged; } catch { }
         }
+
     }
 }
