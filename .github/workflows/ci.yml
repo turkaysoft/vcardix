@@ -37,10 +37,6 @@ jobs:
           if (-not (Test-Path "$output/VCardix.exe" -PathType Leaf)) {
             throw "Expected VCardix.exe was not produced for $env:BUILD_PLATFORM."
           }
-          # VCardix tracks runtime translations with the x64 source tree; MSBuild does not copy them to ARM64.
-          if ($env:BUILD_PLATFORM -eq "ARM64") {
-            Copy-Item -LiteralPath "VCardix/bin/x64/Release/vc_langs" -Destination "$output/vc_langs" -Recurse -Force
-          }
           if (-not (Test-Path "$output/vc_langs/English.ini" -PathType Leaf)) {
             throw "The built EXE is missing its required vc_langs/English.ini."
           }
