@@ -31,7 +31,7 @@ msbuild VCardix\VCardix.sln /m /p:Configuration=Release /p:Platform=ARM64
 
 | Step | What to do |
 | --- | --- |
-| **Build** | Find the executables in `VCardix/bin/x64/Release/` and `VCardix/bin/ARM64/Release/`. Copy the tracked `vc_langs/` directory from the x64 output folder next to the ARM64 executable for local testing. |
+| **Build** | Find the executables in `VCardix/bin/x64/Release/` and `VCardix/bin/ARM64/Release/`. Both use the tracked translations in `VCardix/bin/x64/Release/vc_langs/`. |
 | **Test** | Run the executable for your architecture and check the screens or features you changed. |
 | **Submit** | Work on a branch and open a focused pull request against `main`. Say what you tested, on which platform, and what remains untested. |
 
