@@ -1,0 +1,56 @@
+name: Bug report
+description: Report a reproducible problem in the latest stable VCardix release.
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues first. For troubleshooting questions, use [Discussions Q&A](https://github.com/turkaysoft/vcardix/discussions/categories/q-a).
+        Report security vulnerabilities [privately](https://github.com/turkaysoft/vcardix/security/advisories/new), not in this form.
+  - type: input
+    id: vcardix-version
+    attributes:
+      label: VCardix version
+      placeholder: "Version shown in About"
+    validations:
+      required: true
+  - type: input
+    id: windows-build
+    attributes:
+      label: Windows version and build
+      description: Run winver to find your Windows version and OS build number.
+      placeholder: "Windows 11 25H2, build 26200.x"
+    validations:
+      required: true
+  - type: dropdown
+    id: architecture
+    attributes:
+      label: VCardix executable
+      options:
+        - VCardix_x64.exe
+        - VCardix_arm64.exe
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: Tell us which VCardix screen you opened and what you did.
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Expected and actual behavior
+      description: Describe what you expected to see and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Screenshots or diagnostics (optional)
+      description: |
+        Issues and their attachments are public. Before uploading, remove names, email addresses, phone numbers, addresses, contact photos, and other personal information. Use synthetic contacts for examples.
+        Do not attach raw crash dumps or post security details here.
