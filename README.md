@@ -1,106 +1,56 @@
-# VCardix - vCard, CSV and JSON Contact Manager Software
+<p align="center">
+  <img src="VCardix/vcardix_images/vcardix_logo/VCardixLogo.png" width="76" alt="">
+</p>
 
-[![GitHub downloads](https://img.shields.io/github/downloads/turkaysoft/vcardix/total?style=flat&color=1a893c&label=Downloads)](https://github.com/turkaysoft/vcardix/releases)
-[![GitHub stars](https://img.shields.io/github/stars/turkaysoft/vcardix?style=flat&color=0062cc&label=Stars)](https://github.com/turkaysoft/vcardix/stargazers)
-[![GitHub release](https://img.shields.io/github/v/release/turkaysoft/vcardix?style=flat&color=5a32a3&label=Latest%20Release)](https://github.com/turkaysoft/vcardix/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-Windows-b31d28?style=flat&label=Platform)](https://github.com/turkaysoft/vcardix)
+<h1 align="center">VCardix</h1>
 
-**VCardix** is a high-performance **contact management and editing software** developed by **Eray Türkay**. Designed with a modern algorithm that ranks it among the best in its class, VCardix allows you to manage, edit, and convert your digital contacts across vCard, CSV, and JSON formats with surgical precision. It is the ultimate tool for users who need a fast and reliable way to handle complex contact data.
+<p align="center">
+  <strong>Portable vCard, CSV, and JSON contact management for Windows.</strong><br>
+  Built by Eray Türkay.
+</p>
 
----
+<p align="center">
+  <a href="https://github.com/turkaysoft/vcardix/releases/latest"><img src="https://img.shields.io/badge/Download-VCardix-5a32a3?style=for-the-badge&amp;logo=github" alt="Download the latest release of VCardix"></a>
+  <a href="https://buymeacoffee.com/turkaysoft"><img src="https://img.shields.io/badge/Buy%20Me%20A%20Coffee-Donate-0a6628?style=for-the-badge&amp;logo=buy-me-a-coffee&amp;logoColor=white" alt="Buy Me a Coffee"></a>
+</p>
 
-### Donate
-You can support this project by making a donation to help ensure its sustainability and the development of new features.
+<p align="center">
+  <a href="https://github.com/turkaysoft/vcardix/releases"><img src="https://img.shields.io/github/downloads/turkaysoft/vcardix/total?style=flat&amp;color=1a893c&amp;label=Downloads" alt="GitHub downloads"></a>
+  <a href="https://github.com/turkaysoft/vcardix/stargazers"><img src="https://img.shields.io/github/stars/turkaysoft/vcardix?style=flat&amp;color=0062cc&amp;label=Stars" alt="GitHub stars"></a>
+  <a href="https://github.com/turkaysoft/vcardix/releases/latest"><img src="https://img.shields.io/github/v/release/turkaysoft/vcardix?style=flat&amp;color=5a32a3&amp;label=Latest%20Release" alt="GitHub release"></a>
+  <a href="https://github.com/turkaysoft/vcardix"><img src="https://img.shields.io/badge/platform-Windows-b31d28?style=flat&amp;label=Platform" alt="Platform"></a>
+</p>
 
-[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-Donate-0a6628?style=flat&logo=buy-me-a-coffee&logoColor=white)](https://buymeacoffee.com/turkaysoft)
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/b0128e18-1388-455a-90d6-6df8cdf50c63" width="900" alt="VCardix's Windows interface showing a contact list and editor">
+</p>
 
----
+## Explore VCardix
 
-## Key Features
+| Area | What you can do |
+| --- | --- |
+| **Contact editing** | Create, edit, and organize contacts, including names, email addresses, phone numbers, and postal addresses. |
+| **File conversion** | Import and export vCard, CSV, and JSON, including Google Contacts CSV. |
+| **vCard support** | Work with vCard 2.1, 3.0, and 4.0 files. |
+| **Contact photos** | View, replace, or export contact pictures. Recognize common image formats without relying on file extensions. |
+| **Sorting and review** | Sort by name or mobile phone and get warned about unsaved edits. |
 
-* **Privacy First:** Your data stays on your machine; no information is transferred to external servers.
-* **Pure Performance:** Developed exclusively in **C# and .NET Framework** with no external libraries or dependencies.
-* **Portable:** No installation required. Just download it, extract all files from the ZIP, select the appropriate architecture, and run it.
-* **Universal vCard Standard Support:** Full compatibility with **vCard 4.0 (RFC 6350), vCard 3.0 (RFC 2426), and vCard 2.1** standards, ensuring seamless interoperability with all major contact management platforms.
-* **Intelligent Change Tracking:** A data change tracking system monitors all input fields and warns you about unsaved changes before closing — preventing accidental data loss.
-* **Autosave System:** When switching between contacts, memory data is automatically updated. The system also prompts for unsaved changes when closing the form, and an intelligent field comparison mechanism preserves unchanged fields to improve editing performance.
-* **E.164 Phone Number Normalization:** Phone numbers are automatically normalized to **E.164 international format**, and vCard 4.0 TEL URI formatting is generated automatically for maximum compatibility.
-* **Smart Email Distribution:** Automatic distribution system for email fields based on TYPE parameters, respecting **PREF, WORK, and INTERNET** labels for proper email categorization.
-* **MIME Type Detection:** Photo files are automatically identified using signature-based detection, recognizing **PNG, JPEG, GIF, BMP, and TIFF** formats without relying on file extensions.
-* **Improved CSV Compatibility:** CSV import and export has been re-engineered with enhanced compatibility based on the **Google Contacts CSV format** standard.
-* **Refined JSON Import:** The JSON import process has been improved and refined to produce cleaner and more accurate results from structured contact data.
-* **Modern UI:** Clean, intuitive interface compatible with Windows 11 design language, featuring Light, Dark, and System themes.
-* **Multilingual:** It supports 15 different languages, primarily English. You can access the supported languages here: [Supported Languages](https://github.com/turkaysoft/vcardix/discussions/1)
-* **Built-in Update Mechanism:** It features a built-in smart update mechanism developed specifically by **Türkaysoft**.
+Available in **15 languages** with light, dark, and system themes. Contact processing runs on your PC.
 
----
+## Get started
 
-## Interface Preview
+| Step | What to do |
+| --- | --- |
+| **Download** | Get the ZIP from the [latest release](https://github.com/turkaysoft/vcardix/releases/latest). |
+| **Extract** | Unzip all files into one folder. No installer is needed. |
+| **Run** | Open `VCardix_x64.exe` on x64 PCs or `VCardix_arm64.exe` on ARM64 PCs. |
+| **Requirements** | Windows 10 22H2 (x64) or Windows 11 (x64 or ARM64), [.NET Framework 4.8.1](https://dotnet.microsoft.com/en-us/download/dotnet-framework/net481), and at least 50 MB of free RAM. |
 
-<img width="1010" height="633" alt="VCardix UI" src="https://github.com/user-attachments/assets/b0128e18-1388-455a-90d6-6df8cdf50c63" />
+## Help and contribute
 
----
-
-## Getting Started
-
-1.  Navigate to the **[Releases](https://github.com/turkaysoft/vcardix/releases/latest)** page.
-2.  Download the latest ZIP file.
-3.  **Extract all files from the ZIP** (Important: Application requires all folder contents to run correctly).
-4.  Launch the executable corresponding to your architecture:
-    * `VCardix_x64.exe`: For standard 64-bit Intel/AMD systems.
-    * `VCardix_arm64.exe`: For ARM-based devices like Surface Pro.
-
----
-
-## Translation Support
-
-* **Translation Support:** Community-driven localization via the official [Translation Guide](https://github.com/turkaysoft/vcardix/discussions/1).
-
----
-
-## System Requirements
-
-| Feature | Minimum Requirements | Recommended Requirements |
-| :--- | :--- | :--- |
-| **OS** | Windows 10 22H2 x64 | Windows 11 25H2 x64 |
-| **CPU** | x64 or ARM64 | x64 or ARM64 |
-| **RAM** | 50 MB Free RAM | 100 MB Free RAM |
-| **.NET** | .NET Framework 4.8.1 | .NET Framework 4.8.1 |
-
----
-
-## Shortcut Keys
-
-| Shortcut | Action |
-|--|--|
-| `F1` | Light Theme |
-| `F2` | Dark Theme |
-| `F3` | System Theme |
-| `F4` | Starting With: Windowed |
-| `F5` | Starting With: Full Screen |
-| `F11` | Check Updates |
-| `F12` | About |
-| `CTRL + Alt + D` | Donate Page |
-| `CTRL + N` | Import File |
-| `CTRL + S` | Export File |
-| `CTRL + 2` | vCard 2.1 |
-| `CTRL + 3` | vCard 3.0 |
-| `CTRL + 4` | vCard 4.0 |
-| `CTRL + Shift + 1` | Sorting: Full Name |
-| `CTRL + Shift + 2` | Sorting: First Name |
-| `CTRL + Shift + 3` | Sorting: Last Name |
-| `CTRL + Shift + 4` | Sorting: Mobile Phone |
-
----
-
-## Security
-
-* **Zero Data Export Policy:** Your privacy is our priority; no data leaves your machine.
-* **No Dependencies:** Developed entirely from scratch using its own source code, there are no risks from security vulnerabilities in third-party libraries.
-* **Open Source:** All source code for the program is open and can be reviewed by anyone.
-
----
-
-## License
-
-This software is offered free of charge as part of the **Türkaysoft solutions package** and is protected under the [**MIT License**](https://github.com/turkaysoft/vcardix?tab=MIT-1-ov-file).
+| Need | Where to go |
+| --- | --- |
+| **Project** | [Official website](https://turkaysoft.com) · [MIT license](LICENSE) |
+| **Help** | [Ask a question](https://github.com/turkaysoft/vcardix/discussions/categories/q-a) · [Report a bug](https://github.com/turkaysoft/vcardix/issues/new/choose) |
+| **Contribute** | [Contribution guide](CONTRIBUTING.md) · [Help translate](https://github.com/turkaysoft/vcardix/discussions/1) |
+| **Privacy and security** | [Privacy policy](https://turkaysoft.com/privacy-policy) · [Security reporting](SECURITY.md) |
