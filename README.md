@@ -22,7 +22,7 @@
 </p>
 
 <p align="center">
-  <img src="https://github.com/user-attachments/assets/b0128e18-1388-455a-90d6-6df8cdf50c63" width="900" alt="VCardix's Windows interface showing a contact list and editor">
+  <img width="1010" height="633" alt="VCardix UI" src="https://github.com/user-attachments/assets/b85f12ae-e2f9-4e63-9afb-b426f582a6a3" />
 </p>
 
 ## Explore VCardix
